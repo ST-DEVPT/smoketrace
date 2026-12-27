@@ -845,7 +845,7 @@ def asn_namer(path):
 
 def ptr_name(ip, lookup=socket.gethostbyaddr):
     """The name of a hop's address, or "". Whoever owns the reverse zone chooses it, so only host-name characters
-    are kept. (musl answers the address itself when there is no name.)"""
+    are kept, and an address answered as its own name counts as none."""
     try:
         name = lookup(ip)[0].rstrip(".").lower()
     except (OSError, UnicodeError):
@@ -863,7 +863,10 @@ def name_hops(path, lookup=socket.gethostbyaddr, now=None):
     with ThreadPoolExecutor(max_workers=16) as pool:
         names = dict(zip(public, pool.map(lambda ip: ptr_name(ip, lookup), public)))
     with db_open(path) as db:
-        db.executemany("UPDATE ptr SET name=?, ts=? WHERE ip=?", [(names.get(ip, ""), now, ip) for ip in todo])
+        db.executemany("UPDATE ptr SET name=?, ts=? WHERE ip=?", [(n, now, ip) for ip, n in names.items() if n])
+        # nothing answered: "no name" only where none was known, so a resolver blip does not wipe the names
+        db.executemany("UPDATE ptr SET name=COALESCE(name, ''), ts=? WHERE ip=?",
+                       [(now, ip) for ip in todo if not names.get(ip)])
 
 
 def ptr_namer(path):
@@ -2716,7 +2719,7 @@ DEMO_AS = {"AS64496": "HOMENET - Home ISP, PT", "AS64497": "TRANSIT-ONE - Transi
            "AS64502": "SITES - Branch Network, PT"}
 
 
-DEMO_PTR = {"192.168.1.1": "router.lan", "100.64.0.1": "gw.home-isp.example", "198.51.100.1": "core1.home-isp.example",
+DEMO_PTR = {"198.51.100.1": "core1.home-isp.example",   # public stand-ins only: a LAN or CGNAT hop is never named
             "100.70.42.1": "br-braga.backbone.example", "198.51.100.21": "ae1.lis.transit-one.example",
             "198.51.100.121": "xe-0-0-5.lon.transit-two.example", "1.1.1.1": "one.one.one.one"}
 

@@ -202,6 +202,11 @@ jobs:
             sleep 2
           done
           cat ov.json edge.json; exit 1
+      - name: How long a reverse lookup takes in the image (musl), with and without a name
+        run: |
+          docker exec server python -c "import time, smoketrace as s
+          for ip in ('1.1.1.1', '192.0.2.1'):
+              t = time.time(); n = s.ptr_name(ip); print(ip, repr(n), round(time.time() - t, 2), 's')" || true
       - name: Prometheus metrics
         run: curl -fs 127.0.0.1:8099/metrics | tee metrics.txt | grep -q 'smoketrace_median_seconds{target="lan-loopback"'
       - name: tini is PID 1, so mtr's orphaned helpers are reaped, not left as zombies

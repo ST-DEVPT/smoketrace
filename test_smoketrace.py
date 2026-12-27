@@ -1120,6 +1120,12 @@ def test_hops_have_names():
         assert asked == []                                                             # "no name" is remembered
         st.name_hops(db, lookup, now=1_000_000 + 90_000)
         assert len(asked) == 4                                                         # and asked again a day later
+
+        def down(ip):
+            raise st.socket.herror()
+        st.name_hops(db, down, now=1_000_000 + 200_000)                                # the resolver is away
+        with st.db_open(db) as c:
+            assert st.ptr_of(c, ["8.8.8.8"]) == {"8.8.8.8": "dns.google"}
         st.RDNS = False
         try:
             with st.db_open(db) as c:
