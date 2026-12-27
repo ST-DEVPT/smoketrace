@@ -292,6 +292,7 @@ table.hops th, table.hops td { height: 40px; padding: 0 9px; }
 table.hops th:first-child, table.hops td:first-child { padding-left: 8px; }
 tr.r-changed td, tr.r-added td, tr.r-removed td { background: var(--accent-soft); }
 table.hops tbody td { height: 46px; white-space: nowrap; }
+table.hops.named tbody td { height: 60px; }
 table.hops th.rm, table.hops td.rm { position: relative; width: 46px; min-width: 46px; padding: 0; }
 td.rm svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .rmap-key { display: inline-flex; align-items: center; gap: 6px; }
@@ -1208,11 +1209,11 @@ function finding(sc) {
   const out = [t("fBad", bad, sc.length)];
   const k = b.clusters.map(x => ({ ...x, n: x.targets.filter(id => ids.has(id)).length })).filter(x => x.n > 1).sort((a, z) => z.n - a.n)[0];
   if (b.local && bad > 1) out.push(t("fLocal", esc(b.local)));
-  else if (k) out.push(t("fCluster", k.n, `<span class="mono">${esc(k.hop.ip)}</span>${k.hop.as_name ? ` (${esc(asName(k.hop.as_name))})` : ""}`, k.hop.why === "loss"),
+  else if (k) out.push(t("fCluster", k.n, `<span class="mono">${esc(hopIp(k.hop))}</span>${k.hop.as_name ? ` (${esc(asName(k.hop.as_name))})` : ""}`, k.hop.why === "loss"),
     `<button class="link" data-ids="${esc(k.targets.filter(id => ids.has(id)).join(","))}">${t("filterThem")}</button>`);
   return out.join(" ");
 }
-const hopWhere = h => t("hopW", h.ttl, `<span class="mono">${esc(h.ip)}</span>`, h.as_name ? esc(asName(h.as_name)) : "");
+const hopWhere = h => t("hopW", h.ttl, `<span class="mono">${esc(hopIp(h))}</span>`, h.as_name ? esc(asName(h.as_name)) : "");
 const refreshBtn = () => `<button class="iconbtn" data-act="retry" title="${t("refresh")}" aria-label="${t("refresh")}">${REFRESH}</button>`;
 
 function targetsHead(sc, list) {
@@ -1523,7 +1524,7 @@ function problemsHtml(sc) {
   const banners = [];
   if (b.local && probs.length > 1) banners.push(`<div class="alert" style="--c:var(--warn)">${icon("warn")}<div><b>${t("localT", esc(b.local))}</b>${t("localS")}</div></div>`);
   for (const c of b.clusters.filter(c => c.targets.filter(id => ids.has(id)).length > 1).sort((a, z) => z.targets.length - a.targets.length).slice(1, 3)) {
-    const h = c.hop, where = `${h.ip}${h.asn ? ` · ${h.asn}${h.as_name ? " " + asName(h.as_name) : ""}` : ""}`;
+    const h = c.hop, where = `${hopIp(h)}${h.asn ? ` · ${h.asn}${h.as_name ? " " + asName(h.as_name) : ""}` : ""}`;
     banners.push(`<div class="alert" style="--c:var(--crit)">${icon("crit")}<div><b>${t("cluster", c.targets.length, esc(where))}</b>${t("clusterS")}
       <br><button data-ids="${esc(c.targets.join(","))}">${t("filterThem")}</button></div></div>`);
   }
@@ -1534,7 +1535,7 @@ function problemsHtml(sc) {
     if (p.source) lines.push(`${t("seenFrom")} <b>${esc(p.source)}</b>`);
     if (x.status === "down") lines.push(`${t("cLoss")} <span class="mono">100${NB}%</span>`);
     else if (x.status !== "stale") lines.push(`${t("cLoss")} <span class="mono">${pct(x.loss)}</span> · ${t("cMedian")} <span class="mono">${msU(x.median)}</span>${d >= 2 ? ` <span class="dlt">+${ms(d)}</span>` : ""}`);
-    if (p.hop) lines.push(`${p.hop.why === "loss" ? t("lossStarts") : t("stops")} ${p.hop.ttl} · <span class="mono">${esc(p.hop.ip)}</span>${p.hop.as_name ? " · " + esc(asName(p.hop.as_name)) : ""}`);
+    if (p.hop) lines.push(`${p.hop.why === "loss" ? t("lossStarts") : t("stops")} ${p.hop.ttl} · <span class="mono">${esc(hopIp(p.hop))}</span>${p.hop.as_name ? " · " + esc(asName(p.hop.as_name)) : ""}`);
     const els = Object.entries(p.elsewhere || {});
     if (els.length) lines.push(els.map(([s, st]) => `${icon(st)} ${esc(s)}: ${t(st)}`).join(" · "));
     return `<button class="prob" style="--c:var(--${p.status})" data-open="${esc(p.id)}">
@@ -1825,12 +1826,15 @@ function selectPoint(i) {
 }
 
 // ---------- traceroute ----------
+const more_ptr = ip => (S.traces || []).map(x => x.tr?.ptr_names?.[ip]).find(Boolean);     // another site's trace
+const hopIp = h => h.ptr ? `${h.ptr} (${h.ip})` : h.ip;
 function ipCell(h, after = "") {
   if (!h) return '<span class="dim">—</span>';
   if (!h.ip) return `<span class="ipc dim" title="${t("silentTip")}">???</span>`;
   const name = h.asn ? (S.trace?.asn_names || {})[h.asn] : null;
   const as = h.asn ? `<span class="asn" title="${esc(name || h.asn)}">${esc(h.asn)}${name ? " · " + esc(asName(name)) : ""}</span>` : "";
-  return `<span class="ipc">${esc(h.ip)}</span>${after}${as}`;
+  const host = S.trace?.ptr_names?.[h.ip] || more_ptr(h.ip);     // under the address, never instead: a name can claim anything
+  return `<span class="ipc">${esc(h.ip)}</span>${after}${host ? `<span class="asn" title="${esc(host)}">${esc(host)}</span>` : ""}${as}`;
 }
 function lossCell(h, origin) {
   if (!h || !h.ip) return '<span class="dim">—</span>';
@@ -1873,7 +1877,8 @@ function traceBlock(tr, main) {
   const parts = [nc && t("hopsChanged", nc), na && t("nNew", na), nr && t("nGone", nr), nu && t("nSilent", nu), asMoved && t("asChanged")].filter(Boolean);
   const sum = !prev ? t("noPrev") : (parts.length ? parts.join(" · ") : t("sameHops")) + (dDest != null ? ` · ${t("dest")} ${dDest >= 0 ? "+" : "−"}${ms(Math.abs(dDest))}${NB}ms` : "");
   const maxAvg = Math.max(1, ...cur.hops.map(h => h.avg || 0));
-  const lines = routeLines(rows, cur, prev);
+  const named = [...cur.hops, ...(prev?.hops || [])].some(h => h.ip && (tr.ptr_names || {})[h.ip]);     // taller rows
+  const lines = routeLines(rows, cur, prev, named ? 60 : 46);
   const differs = prev && rows.some(r => r.state && r.state !== "same" && r.state !== "unknown");   // else "before" repeats "now"
   const body = rows.map(r => {
     const c = r.cur, p = r.prev, dv = c?.avg != null && p?.avg != null ? c.avg - p.avg : null;
@@ -1888,15 +1893,15 @@ function traceBlock(tr, main) {
       <div><span class="cap">${t("before")}</span>${prev ? `${rb(prev.label, prev.route)}<span class="mono">${at(prev.ts)}</span>` : '<span class="dim">—</span>'}</div>
       <div class="tsum">${sum}</div></div>
     ${stuck ? `<p class="note bad">${icon("down")} ${stuck}</p>` : ""}${tr.fallback ? `<p class="note">${t("fallback")}</p>` : ""}
-    <div class="tw"><table class="hops"><thead><tr><th class="num"><button>#</button></th><th class="rm" aria-hidden="true"></th>${differs ? `<th class="hide-s"><button>${t("before")}</button></th>` : ""}<th><button>${t("now")}</button></th>
+    <div class="tw"><table class="hops${named ? " named" : ""}"><thead><tr><th class="num"><button>#</button></th><th class="rm" aria-hidden="true"></th>${differs ? `<th class="hide-s"><button>${t("before")}</button></th>` : ""}<th><button>${t("now")}</button></th>
       <th class="num"><button>${t("cLoss")}</button></th><th class="num"><button>${t("cAvg")}</button></th>
       ${prev ? `<th class="num hide-s"><button>${t("cDelta")}</button></th>` : ""}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 // One cell per hop: the current route's line and, when it differs, the previous route's line beside it. Where
 // both pass through the same router they run as one; where they part they run side by side; a station marks
 // each hop (hollow when silent, red where real loss starts). Rows are a fixed height, so the cells join up.
-function routeLines(rows, cur, prev) {
-  const W = 46, H = 46, MID = 23, A = 15, B = 31;
+function routeLines(rows, cur, prev, H = 46) {
+  const W = 46, MID = 23, A = 15, B = 31;
   const cc = `var(${routeVar(cur.route)})`, pc = prev ? `var(${routeVar(prev.route)})` : cc;
   const merged = r => !prev || r.state === "same" || r.state === "unknown";
   const xs = rows.map(r => ({ now: r.cur ? (merged(r) ? MID : B) : null, was: prev && r.prev ? (merged(r) ? MID : A) : null }));
@@ -1939,7 +1944,7 @@ function hopChart(tr) {
   hops.forEach((h, i) => {
     const x = l + i * bw + bw * .18, w = bw * .64, origin = tr.cur.origin === h.ttl;
     svg += h.avg != null
-      ? `<rect x="${x}" y="${Y(h.avg)}" width="${w}" height="${Y(0) - Y(h.avg)}" rx="2" fill="var(${origin ? "--down" : "--accent"})" opacity="${origin ? .95 : .7}"><title>${h.ttl}: ${esc(h.ip || "???")} ${msU(h.avg)}</title></rect>`
+      ? `<rect x="${x}" y="${Y(h.avg)}" width="${w}" height="${Y(0) - Y(h.avg)}" rx="2" fill="var(${origin ? "--down" : "--accent"})" opacity="${origin ? .95 : .7}"><title>${h.ttl}: ${esc(h.ip || "???")} ${esc(tr.ptr_names?.[h.ip] || "")} ${msU(h.avg)}</title></rect>`
       : `<text x="${x + w / 2}" y="${Y(0) - 4}" text-anchor="middle" font-size="10" fill="var(--ink-3)">?</text>`;
     const pv = prev.get(h.ttl);
     if (pv != null) svg += `<line x1="${x - 2}" x2="${x + w + 2}" y1="${Y(pv)}" y2="${Y(pv)}" stroke="var(--ink)" stroke-width="2" stroke-linecap="round"/>`;

@@ -310,6 +310,7 @@ Everything is an environment variable in `docker-compose.yml` (or a flag without
 | `TRACE_STEP` | every round | Seconds between two traceroutes of a target (`900`, `15m`), rounded to whole rounds. A target that starts losing pings is traced the next round anyway. Agents follow the server. |
 | `TRACE_PARALLEL` | `16` | Traceroutes at once, 1 to 64. Fewer use less CPU; more trace every target more often. |
 | `ASN` | `1` | `0`: no AS numbers and operator names on hops, and no public address lookups for the Sites page. |
+| `RDNS` | `1` | `0`: no reverse DNS names under the hops' addresses (also off with `ASN=0`, unless `RDNS=1`). The server asks its own resolver, for public addresses only. |
 
 **Agent** (in `docker-compose.agent.yml`)
 

@@ -51,7 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "0.16.0"           # the top of CHANGELOG.md says the same; a test checks
+VERSION = "0.17.0"           # the top of CHANGELOG.md says the same; a test checks
 HERE = Path(__file__).resolve().parent
 STEP = DEFAULT_STEP = 300   # seconds per round (SmokePing default); SmokePing's *** Database *** can change it
 PINGS = DEFAULT_PINGS = 20  # pings per round (SmokePing default); likewise
@@ -81,6 +81,8 @@ ASN_RE = re.compile(r"AS\d{1,10}")
 # set by main() from the environment
 PASSWORD = METRICS_TOKEN = PUBLIC_URL = None
 ASN_LOOKUP = True
+RDNS = True                 # reverse DNS names for the hops (RDNS=0, or ASN=0: none are asked)
+PTR_RE = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 UPDATE_CHECK = True         # ask GitHub every 6 h whether a newer release is out (UPDATE_CHECK=0: never)
 UPDATE_URL = UPDATE_TOKEN = None    # an updater's webhook the page's Update button calls (Portainer, Komodo, ...)
 REPO = "ST-DEVPT/smoketrace"
@@ -839,6 +841,49 @@ def asn_namer(path):
         time.sleep(60)
 
 
+# ---------- reverse DNS names of hops ----------
+
+def ptr_name(ip, lookup=socket.gethostbyaddr):
+    """The name of a hop's address, or "". Whoever owns the reverse zone chooses it, so only host-name characters
+    are kept. (musl answers the address itself when there is no name.)"""
+    try:
+        name = lookup(ip)[0].rstrip(".").lower()
+    except (OSError, UnicodeError):
+        return ""
+    return name if name != ip and len(name) <= 253 and PTR_RE.fullmatch(name) else ""
+
+
+def name_hops(path, lookup=socket.gethostbyaddr, now=None):
+    """Name the hops not looked up yet, or a day ago; "no name" is remembered too. Only public addresses are asked:
+    the server would answer an agent's 192.168.x with its own network's name, confidently wrong."""
+    now = int(now or time.time())
+    with db_open(path) as db:
+        todo = [r[0] for r in db.execute("SELECT ip FROM ptr WHERE ts < ? ORDER BY ts LIMIT 500", (now - 86400,))]
+    public = [ip for ip in todo if site_ip(ip)]
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        names = dict(zip(public, pool.map(lambda ip: ptr_name(ip, lookup), public)))
+    with db_open(path) as db:
+        db.executemany("UPDATE ptr SET name=?, ts=? WHERE ip=?", [(names.get(ip, ""), now, ip) for ip in todo])
+
+
+def ptr_namer(path):
+    while True:
+        try:
+            name_hops(path)
+        except Exception as e:
+            log(f"hop names: {e}")
+        time.sleep(30)
+
+
+def ptr_of(db, ips):
+    """{ip: name} for those of ips that have one."""
+    ips = sorted({ip for ip in ips if ip}) if RDNS else []
+    if not ips:
+        return {}
+    marks = ",".join("?" * len(ips))
+    return dict(db.execute(f"SELECT ip, name FROM ptr WHERE ip IN ({marks}) AND name <> ''", ips))
+
+
 # ---------- new releases ----------
 
 LATEST = {"version": None, "url": None, "at": 0}    # the newest release on GitHub, as last asked
@@ -1146,7 +1191,7 @@ def agent_targets(got):
 
 # ---------- storage ----------
 
-TABLES = ("ping", "trace", "path", "asn", "rounds", "site", "meta")
+TABLES = ("ping", "trace", "path", "asn", "rounds", "site", "meta", "ptr")
 MARIADB_IDLE = {}           # url -> connections kept for the next db_open (they cost a TCP handshake and a login)
 MARIADB_LOCK = threading.Lock()
 MARIADB_KEEP = 8            # idle connections kept per database at most
@@ -1263,7 +1308,7 @@ def copy_db(src, dst):
         while True:                   # a primary key's worth at a time: a month of traces does not fit in memory
             with db_open(src) as s:
                 cols = [d[0] for d in s.execute(f"SELECT * FROM {t} LIMIT 0").description]
-                keys = {"asn": ["asn"], "site": ["name"], "meta": ["k"], "rounds": ["source", "ts"]}.get(
+                keys = {"asn": ["asn"], "site": ["name"], "meta": ["k"], "ptr": ["ip"], "rounds": ["source", "ts"]}.get(
                     t, ["source", "target", "ts"])
                 where = f"WHERE ({', '.join(keys)}) > ({', '.join('?' * len(keys))}) " if after else ""
                 rows = s.execute(f"SELECT {', '.join(cols)} FROM {t} {where}ORDER BY {', '.join(keys)} LIMIT 5000",
@@ -1290,6 +1335,7 @@ MARIADB_SCHEMA = (   # the SQLite tables below, with lengths: NAME_RE, ID_RE and
     "CREATE TABLE IF NOT EXISTS site (name VARCHAR(32) NOT NULL PRIMARY KEY, ip VARCHAR(45), asn VARCHAR(16),"
     " prefix VARCHAR(64), cc VARCHAR(8), place VARCHAR(255), country VARCHAR(8), provider VARCHAR(255), note TEXT)",
     "CREATE TABLE IF NOT EXISTS meta (k VARCHAR(64) NOT NULL PRIMARY KEY, v TEXT)",
+    "CREATE TABLE IF NOT EXISTS ptr (ip VARCHAR(45) NOT NULL PRIMARY KEY, name VARCHAR(255), ts BIGINT)",
 )
 
 
@@ -1323,6 +1369,8 @@ def init_db(path, source):
                    " place TEXT, country TEXT, provider TEXT, note TEXT) WITHOUT ROWID")
         # the server's own small state: the last release it alerted
         db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID")
+        # each hop address's reverse DNS name ('' : it has none), filled in by ptr_namer
+        db.execute("CREATE TABLE IF NOT EXISTS ptr (ip TEXT PRIMARY KEY, name TEXT, ts INTEGER) WITHOUT ROWID")
         if old and "source" not in old:
             db.execute("INSERT INTO ping SELECT ?, * FROM ping_v1", (source,))
             db.execute("INSERT INTO trace (source, target, ts, hops) SELECT ?, * FROM trace_v1", (source,))
@@ -1412,7 +1460,9 @@ PRUNED = {"day": None}
 
 def store(path, rp, rt, now):
     cut = now - RETENTION_DAYS * 86400
-    asns = sorted({h["asn"] for row in rt for h in json.loads(row[3]) if h.get("asn")})
+    hops = [h for row in rt for h in json.loads(row[3])]
+    asns = sorted({h["asn"] for h in hops if h.get("asn")})
+    ips = sorted({h["ip"] for h in hops if h.get("ip")})
     pairs = sorted((s, t, cut) for s, t in {r[:2] for r in rp} | {r[:2] for r in rt})
     prune = PRUNED["day"] != now // 86400      # targets no longer in the config: once a day, the slow way
     for attempt in range(5):
@@ -1423,6 +1473,7 @@ def store(path, rp, rt, now):
                                [r[:4] for r in rt])
                 db.executemany("INSERT OR REPLACE INTO path VALUES (?,?,?,?)", [(*r[:3], r[4]) for r in rt])
                 db.executemany("INSERT OR IGNORE INTO asn VALUES (?, NULL, 0)", [(a,) for a in asns])
+                db.executemany("INSERT OR IGNORE INTO ptr VALUES (?, NULL, 0)", [(ip,) for ip in ips])
                 db.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", sorted({(r[0], r[2]) for r in rp}))
                 # old rows go along the primary key, target by target: a delete on ts alone reads the whole table
                 db.executemany("DELETE FROM ping WHERE source=? AND target=? AND ts<?", pairs)
@@ -1745,7 +1796,8 @@ def trace_detail(db, src, tid, ts, vs):
     cur, prev = side(i), side(j)
     asns = sorted({h.get("asn") for s in (cur, prev) if s for h in s["hops"] if h.get("asn")})
     names = dict(db.execute(f"SELECT asn, name FROM asn WHERE asn IN ({','.join('?' * len(asns))})", asns)) if asns else {}
-    return {"cur": cur, "prev": prev, "vs": vs, "fallback": fallback, "asn_names": names,
+    ptr = ptr_of(db, [h["ip"] for s in (cur, prev) if s for h in s["hops"]])
+    return {"cur": cur, "prev": prev, "vs": vs, "fallback": fallback, "asn_names": names, "ptr_names": ptr,
             "rows": diff_hops(prev and prev["hops"], cur["hops"])}
 
 
@@ -1788,7 +1840,8 @@ def hop_info(db, hops):
     else:
         return None
     name = h.get("asn") and (db.execute("SELECT name FROM asn WHERE asn=?", (h["asn"],)).fetchone() or [None])[0]
-    return {"why": why, "ttl": h["ttl"], "ip": h["ip"], "asn": h.get("asn"), "as_name": name}
+    return {"why": why, "ttl": h["ttl"], "ip": h["ip"], "asn": h.get("asn"), "as_name": name,
+            "ptr": ptr_of(db, [h["ip"]]).get(h["ip"])}
 
 
 def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, stats=None):
@@ -2125,7 +2178,8 @@ class Alerter:
     def hop_text(self, db, h):
         name = h.get("asn") and (db.execute("SELECT name FROM asn WHERE asn=?", (h["asn"],)).fetchone() or [None])[0]
         asn = f", {h['asn']}{' ' + name.split(' - ')[-1] if name else ''}" if h.get("asn") else ""
-        return f"hop {h['ttl']} ({h['ip'] or '???'}{asn})"
+        host = ptr_of(db, [h["ip"]]).get(h["ip"])
+        return f"hop {h['ttl']} ({f'{host}, ' if host else ''}{h['ip'] or '???'}{asn})"
 
     def status_event(self, db, src, t, s, old, hops, now):
         title = f"{t['name']} is {WORDS[s['status']]}" if s["status"] != "ok" else f"{t['name']} is OK again"
@@ -2662,6 +2716,11 @@ DEMO_AS = {"AS64496": "HOMENET - Home ISP, PT", "AS64497": "TRANSIT-ONE - Transi
            "AS64502": "SITES - Branch Network, PT"}
 
 
+DEMO_PTR = {"192.168.1.1": "router.lan", "100.64.0.1": "gw.home-isp.example", "198.51.100.1": "core1.home-isp.example",
+            "100.70.42.1": "br-braga.backbone.example", "198.51.100.21": "ae1.lis.transit-one.example",
+            "198.51.100.121": "xe-0-0-5.lon.transit-two.example", "1.1.1.1": "one.one.one.one"}
+
+
 def demo_probes(t0, remote=False):
     """Synthetic rounds, deterministic per (host, ts) so seeded history and live rounds agree."""
     scen = {parse_host(h)["host"]: (i, s) for i, (_, _, h, s) in enumerate(DEMO_TARGETS)}
@@ -2758,6 +2817,7 @@ def seed_demo(path, source, targets, ping, trace, t0, days=7):
     store(path, rp, rt, end)
     with db_open(path) as db:
         db.executemany("INSERT OR REPLACE INTO asn VALUES (?, ?, 0)", DEMO_AS.items())
+        db.executemany("INSERT OR REPLACE INTO ptr VALUES (?, ?, 0)", DEMO_PTR.items())
 
 
 def demo_db(configured):
@@ -2816,7 +2876,7 @@ def after_round(db, a):
 
 def main():
     global PASSWORD, METRICS_TOKEN, PUBLIC_URL, ASN_LOOKUP, LOSS_WARN, LOSS_CRIT, ALERTS, TRACE_PARALLEL, STEP_ENV, TRACE_STEP, STEP
-    global UPDATE_CHECK, UPDATE_URL, UPDATE_TOKEN
+    global UPDATE_CHECK, UPDATE_URL, UPDATE_TOKEN, RDNS
     env = os.environ.get
     ap = argparse.ArgumentParser(description="SmokePing-style latency + mtr traceroutes")
     ap.add_argument("--targets", type=Path, default=Path(env("TARGETS", HERE / "targets.ini")))
@@ -2841,6 +2901,7 @@ def main():
     PASSWORD, METRICS_TOKEN = env("PASSWORD") or None, env("METRICS_TOKEN") or None
     PUBLIC_URL = (env("PUBLIC_URL") or "").rstrip("/") or None
     ASN_LOOKUP = env("ASN", "1") != "0"
+    RDNS = env("RDNS", "1" if ASN_LOOKUP else "0") != "0"
     UPDATE_CHECK = env("UPDATE_CHECK", "1") != "0"
     UPDATE_URL, UPDATE_TOKEN = env("UPDATE_URL") or None, env("UPDATE_TOKEN") or None
     if UPDATE_URL and not UPDATE_URL.startswith(("http://", "https://")):
@@ -2914,6 +2975,8 @@ def main():
                                                  after_round(db, a)), daemon=True).start()
         if ASN_LOOKUP:
             threading.Thread(target=asn_namer, args=(db,), daemon=True).start()
+        if RDNS:
+            threading.Thread(target=ptr_namer, args=(db,), daemon=True).start()
         if UPDATE_CHECK:
             threading.Thread(target=release_checker, args=(db,), daemon=True).start()
         threading.Thread(target=fill_paths, args=(db, [(s, t["id"]) for s in Handler.sources for t in Handler.targets]),

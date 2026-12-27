@@ -1096,6 +1096,38 @@ def test_agents_say_their_version():
             srv.server_close()
 
 
+def test_hops_have_names():
+    asked = []
+
+    def lookup(ip):
+        asked.append(ip)
+        if ip == "9.9.9.9":
+            raise st.socket.herror()
+        return {"8.8.8.8": "DNS.Google.", "1.0.0.1": "<img src=x>"}.get(ip, ip), [], [ip]
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "n.db")
+        st.init_db(db, "local")
+        hops = [hop(k, ip) for k, ip in enumerate(("192.168.1.1", "100.64.0.1", "8.8.8.8", "9.9.9.9", "1.0.0.1", "1.1.1.1"), 1)]
+        st.store(db, *st.round_rows("local", 600, {}, {"t": hops}), 600)
+        st.name_hops(db, lookup, now=1_000_000)
+        assert sorted(asked) == ["1.0.0.1", "1.1.1.1", "8.8.8.8", "9.9.9.9"], asked   # never a private or CGNAT one
+        with st.db_open(db) as c:
+            tr = st.trace_detail(c, "local", "t", None, "route")
+            assert tr["ptr_names"] == {"8.8.8.8": "dns.google"}, tr["ptr_names"]       # no name, itself, markup: none
+            assert [r["cur"]["ip"] for r in tr["rows"]][2] == "8.8.8.8"
+        asked.clear()
+        st.name_hops(db, lookup, now=1_000_100)
+        assert asked == []                                                             # "no name" is remembered
+        st.name_hops(db, lookup, now=1_000_000 + 90_000)
+        assert len(asked) == 4                                                         # and asked again a day later
+        st.RDNS = False
+        try:
+            with st.db_open(db) as c:
+                assert st.trace_detail(c, "local", "t", None, "route")["ptr_names"] == {}
+        finally:
+            st.RDNS = True
+
+
 def test_a_stale_board_is_served_while_a_new_one_is_made():
     with tempfile.TemporaryDirectory() as d:
         db, srv, url = server_with(d)

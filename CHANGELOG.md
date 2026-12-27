@@ -2,6 +2,13 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## [0.17.0] - 2026-12-27
+
+- **Hops have names.** The traceroute shows each public hop's reverse DNS name under its address (also in the
+  problems list, the hop chart's tooltip and alerts), as asked in #10. The server looks them up in the background
+  and keeps them for a day; agents need no change. Private and carrier-grade NAT addresses are never asked, since
+  the server's own network would answer for an agent's. `RDNS=0` (or `ASN=0`) turns it off.
+
 ## [0.16.0] - 2026-11-10
 
 - **Heatmap colours that hold without hue.** Warning, critical and down cells now step clearly in lightness in

@@ -22,7 +22,9 @@ the updater to restart it.
   as `application/json`, which a form on another site cannot send, on top of the SameSite=Strict cookie. Every
   field is checked as a target from a file is, and the list is written whole and swapped in.
 - **Outside services**: each site asks Google's name servers for its own public address once an hour (one DNS
-  question), and AS numbers, their names and the site's network come from Team Cymru over DNS. `ASN=0` turns
+  question), and AS numbers, their names and the site's network come from Team Cymru over DNS. The reverse DNS
+  names of public hop addresses are asked of the server's own resolver (`RDNS=0` turns only that off; a name is
+  whatever its owner says, so it is shown under the address, never instead of it). `ASN=0` turns
   all of it off. Every 6 hours the server asks GitHub for its latest release (`UPDATE_CHECK=0` turns that off;
   agents never ask). Nothing else leaves the server except what you configure (alerts, agents, `UPDATE_URL`).
 - **Updates from the page** go through an updater you run (`UPDATE_URL`); smoketrace is never given the Docker

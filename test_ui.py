@@ -172,6 +172,10 @@ with sync_playwright() as p:
     check("the heatmap's colour buttons still answer", r == ["latency", ["latency"]], r)
     pg.click("[data-mode=status]")
 
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    pg.wait_for_selector("table.hops.named")
+    check("a hop's name is shown under its address", pg.evaluate("document.querySelector('table.hops').innerText.includes('core1.home-isp.example')"))
+
     # the page as a browser really gets it, its Content-Security-Policy enforced: nothing it does is refused
     strict, refused = b.new_page(viewport={"width": 1440, "height": 900}), []
     strict.on("console", lambda m: m.type == "error" and refused.append(m.text))
