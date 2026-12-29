@@ -9,12 +9,16 @@ the history stay), filter without losing a half-filled form, remove.
 
 Each navigation check slows one kind of answer on purpose (a week-long board, a target's range, a traceroute) and then
 does what a person does next, so a late answer has the chance to paint over the newer one."""
+import json
 import os
 import sys
+
+sys.stdout.reconfigure(encoding="utf-8")     # labels and texts carry dashes and thin spaces
 
 from playwright.sync_api import sync_playwright
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8099"
+HM_HEAD, HM_ROW = 30, 22      # the heatmap's header height and row height, as the page draws them
 SLOW = """
 window.__slow = [];   // [substring, ms]: answers for matching URLs arrive late
 const realFetch = window.fetch;
@@ -230,6 +234,405 @@ with sync_playwright() as p:
     b.close()
 
 
+# ---------- drawing (1): colour reads are cached per theme, canvases are resized only when their size changes ----------
+PATCH_COUNTERS = """
+window.__gcs = 0; const g0 = window.getComputedStyle;
+window.getComputedStyle = (...a) => { __gcs++; return g0.apply(window, a); };
+window.__cw = 0; const wd = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
+Object.defineProperty(HTMLCanvasElement.prototype, 'width', { configurable: true, get() { return wd.get.call(this); }, set(v) { __cw++; wd.set.call(this, v); } });
+"""
+SCROLL_HEAT = """(async () => {
+  const sc = document.querySelector('#hmScroll');
+  for (let i = 0; i < 20; i++) { sc.scrollTop = i * 15; await new Promise(r => setTimeout(r, 30)); }
+  return true; })()"""
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    pg = b.new_page(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW)
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('#hm') && document.querySelector('#hm').width > 1")
+    pg.evaluate(PATCH_COUNTERS)
+    pg.evaluate(SCROLL_HEAT)
+    r = pg.evaluate("[__gcs, __cw]")
+    check("heatmap: scrolling 20 times reads no colour and sets no canvas size", r == [0, 0], r)
+    dark = pg.evaluate("cssv('--cell-ok')")
+    pg.click("[data-act=theme]")
+    light = pg.evaluate("cssv('--cell-ok')")
+    check("a theme change still reaches the heatmap colours", dark == "#24361f" and light == "#c3d6b6", [dark, light])
+    pg.click("[data-act=theme]")
+
+    pg.evaluate("openTarget('internet-cloudflare-dns')")
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#chart')")
+    pg.wait_for_timeout(300)
+    pg.evaluate(PATCH_COUNTERS)
+    pg.evaluate("(async () => { for (let i = 0; i < 10; i++) { drawChart(); await new Promise(r => setTimeout(r, 5)); } return 1; })()")
+    r = pg.evaluate("[__gcs, __cw]")
+    check("chart: ten redraws read no colour and set no canvas size", r == [0, 0], r)
+    check("no page errors", not errors, errors)
+    b.close()
+
+
+# ---------- cards and table (2): card lines match their board, batches, one retry, nothing left behind on a route change ----------
+MINIS_SPY = """
+window.__minis = []; window.__failMinis = 0;
+const fetchBefore = window.fetch;
+window.fetch = async (u, o) => {
+  if (String(u).includes('/api/minis')) { __minis.push(String(u)); if (__failMinis > 0) { __failMinis--; throw new Error('down'); } }
+  return fetchBefore(u, o);
+};
+"""
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    pg = b.new_page(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW)
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('#hm')")
+    pg.click("[data-view=cards]")
+    pg.wait_for_selector("[data-card] canvas")
+    pg.wait_for_timeout(600)
+    pg.evaluate(MINIS_SPY)
+
+    # a. a card line that answers after the board it belongs to was replaced does not paint over the new one
+    pg.evaluate("window.__slow = [['/api/minis?range=86400', 2500]]")
+    pg.evaluate("loadBoard()")                           # a refresh: new lines asked for, the 24 h ones slowed
+    pg.wait_for_timeout(300)
+    pg.click("[data-brange='604800']")
+    pg.wait_for_function("S.range === 604800 && S.b.range === 604800")
+    pg.wait_for_timeout(3200)
+    r = pg.evaluate("""(async () => {
+      const id = document.querySelector('[data-card]').dataset.card, src = srcFor(id);
+      const fresh = await (await fetch(`/api/minis?range=604800${src ? '&src=' + encodeURIComponent(src) : ''}&ids=${encodeURIComponent(id)}`)).json();
+      return [S.minis[id] !== undefined, JSON.stringify(fresh[id]) === JSON.stringify(S.minis[id])];
+    })()""")
+    check("cards: a late line from the 24 h range does not stay on a 7 d card", r == [True, True], r)
+    pg.evaluate("window.__slow = []")
+
+    # b. 250 cards wanted: asked in batches of at most 120, all of them
+    pg.evaluate("window.__minis = []; for (let i = 0; i < 250; i++) wantMinis.add('fake-' + i); fetchMinis();")
+    pg.wait_for_timeout(1200)
+    sizes = pg.evaluate("__minis.map(u => decodeURIComponent(u.split('ids=')[1]).split(',').length)")
+    check("cards: 250 wanted, asked in batches of 120 or fewer, all 250 asked", sum(sizes) == 250 and max(sizes) <= 120 and pg.evaluate("wantMinis.size") == 0, sizes)
+
+    # c. a batch that fails is asked again once, then left alone
+    pg.evaluate("window.__minis = []; window.__failMinis = 1; wantMinis.add(S.b.targets[0].id); fetchMinis();")
+    pg.wait_for_timeout(1000)
+    n1 = pg.evaluate("__minis.filter(u => u.includes(S.b.targets[0].id)).length")
+    pg.wait_for_timeout(800)
+    n2 = pg.evaluate("__minis.filter(u => u.includes(S.b.targets[0].id)).length")
+    check("cards: a failed batch is asked again once", n1 == 2 and n2 == 2, [n1, n2])
+
+    # d. leaving the overview stops the card observers and drops the wanted lines
+    pg.evaluate("window.__disc = 0; const disconnectBefore = IntersectionObserver.prototype.disconnect; IntersectionObserver.prototype.disconnect = function () { __disc++; return disconnectBefore.call(this); }; wantMinis.add('fake-x');")
+    pg.evaluate("openTarget('internet-quad9')")
+    pg.wait_for_function("S.det && S.id === 'internet-quad9'")
+    r = pg.evaluate("[__disc > 0, wantMinis.size]")
+    check("route: the card observers are stopped and nothing is left wanted", r == [True, 0], r)
+    pg.evaluate("location.hash = '#/'")
+    pg.wait_for_function("!S.id && document.querySelector('[data-view]')")
+
+    # e. the table: a new order starts at the top; a refresh keeps the place
+    pg.click("[data-view=table]")
+    pg.wait_for_selector("#tw")
+    pg.evaluate("document.querySelector('#tw').scrollTop = 400")
+    pg.wait_for_timeout(100)
+    pg.evaluate("loadBoard()")
+    pg.wait_for_timeout(800)
+    kept = pg.evaluate("document.querySelector('#tw').scrollTop")
+    check("table: a refresh keeps the place", abs(kept - 400) < 3, kept)
+    pg.evaluate("S.tshown = 600")
+    pg.click("[data-sortk=name]")
+    pg.wait_for_timeout(300)
+    r = pg.evaluate("[document.querySelector('#tw').scrollTop, S.tshown <= 150]")
+    check("table: a new order starts at the top, with the first rows only", r == [0, True], r)
+
+    check("no page errors", not errors, errors)
+    b.close()
+
+
+# ---------- a phone (3): a finger scrubs and still scrolls, the readout stays on screen, a tap shows before it opens ----------
+import time  # noqa: E402
+
+PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, "device_scale_factor": 2}
+
+
+def touch(cdp, pts, kind="touchStart"):
+    cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": pts})
+
+
+def drag(cdp, x0, y0, x1, y1, steps=14):
+    touch(cdp, [{"x": x0, "y": y0}])
+    for i in range(1, steps + 1):
+        touch(cdp, [{"x": x0 + (x1 - x0) * i / steps, "y": y0 + (y1 - y0) * i / steps}], "touchMove")
+        time.sleep(0.02)
+    touch(cdp, [], "touchEnd")
+
+
+def tap(cdp, x, y):
+    touch(cdp, [{"x": x, "y": y}])
+    touch(cdp, [], "touchEnd")
+    time.sleep(0.35)
+
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    errors, console = [], []
+    for theme in ("dark", "light"):
+        ctx = b.new_context(**PHONE, bypass_csp=True)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: console.append(m.text) if m.type == "error" else None)
+        pg.add_init_script(f"localStorage.setItem('lang','en');localStorage.setItem('theme','{theme}');localStorage.setItem('view','heat');localStorage.setItem('src','local')")
+        # no sideways scroll, anywhere
+        for where, ready in (("/#/", "#hm"), ("/#/t/internet-cloudflare-dns", "#chart"), ("/#/targets", "table.tlist"), ("/#/sites", "table.slist")):
+            pg.goto(URL + where)
+            pg.wait_for_selector(ready)
+            pg.wait_for_timeout(400)
+            r = pg.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+            check(f"phone {theme}: no sideways scroll on {where}", r[0] <= r[1], r)
+
+        # the target's chart: scrub across, keep the readout on screen, scroll the page with a finger
+        pg.goto(URL + "/#/t/internet-cloudflare-dns")
+        pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#chart')")
+        pg.wait_for_timeout(300)
+        check(f"phone {theme}: the chart keeps vertical scroll and pinch zoom", pg.evaluate("getComputedStyle(document.querySelector('#chart')).touchAction") == "pan-y pinch-zoom")
+        cdp = ctx.new_cdp_session(pg)
+        pg.evaluate("document.querySelector('#chart').scrollIntoView({block: 'center'})")
+        pg.wait_for_timeout(150)
+        rc = pg.evaluate("(() => { const r = document.querySelector('#chart').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
+        x0, y0, x1, _ = rc
+        before = pg.evaluate("[S.hover, window.scrollY]")
+        drag(cdp, x0 + 60, y0 + 120, x1 - 6, y0 + 120)
+        pg.wait_for_timeout(150)
+        r = pg.evaluate("[S.hover !== null, window.scrollY, !document.querySelector('#tip').hidden]")
+        check(f"phone {theme}: a sideways drag scrubs the chart and does not scroll the page", r[0] and r[1] == before[1] and r[2], [before, r])
+        tb = pg.evaluate("(() => { const r = document.querySelector('#tip').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight]; })()")
+        check(f"phone {theme}: the readout is inside the screen at the right edge", tb[0] >= 0 and tb[2] <= 390 and tb[1] >= 0 and tb[3] <= 844, tb)
+        drag(cdp, x1 - 8, y0 + 120, x0 + 2, y0 + 120)
+        pg.wait_for_timeout(150)
+        tb = pg.evaluate("(() => { const r = document.querySelector('#tip').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
+        check(f"phone {theme}: the readout is inside the screen at the left edge", tb[0] >= 0 and tb[2] <= 390, tb)
+        touch(cdp, [{"x": x0 + 150, "y": y0 + 200}])
+        touch(cdp, [{"x": x0 + 200, "y": y0 + 200}], "touchMove")
+        tb = pg.evaluate("(() => { const r = document.querySelector('#tip').getBoundingClientRect(); return [r.bottom]; })()")[0]
+        check(f"phone {theme}: while a finger is down the readout sits above it", tb <= y0 + 200, [tb, y0 + 200])
+        touch(cdp, [], "touchEnd")
+        drag(cdp, x0 + 100, y0 + 300, x0 + 100, y0 + 100)
+        pg.wait_for_timeout(300)
+        pg.wait_for_timeout(1200)                      # the fling after a finger lifts: a tap during it does not click
+        check(f"phone {theme}: a finger moving up scrolls the page", pg.evaluate("window.scrollY") > 50, pg.evaluate("window.scrollY"))
+        pg.evaluate("window.scrollTo(0, 0)")
+
+        # the route line: a station stays round when the row is taller than its standard height
+        pg.evaluate("(() => { const s = document.createElement('style'); s.textContent = 'table.hops tbody td { height: 90px !important; }'; document.head.append(s); })()")
+        pg.wait_for_timeout(150)
+        r = pg.evaluate("""(() => { const cs = [...document.querySelectorAll('table.hops td.rm circle')].map(c => c.getBoundingClientRect());
+          return [cs.length, cs.every(c => c.width > 0 && Math.abs(c.width - c.height) < 0.6)]; })()""")
+        check(f"phone {theme}: route stations stay round on a taller row", r[0] > 0 and r[1], r)
+
+        # the overview heatmap, in a page of its own (a fling from the chart above would swallow a tap): the first tap shows the readout and does not open; the second opens the target
+        ctx.close()
+        ctx = b.new_context(**PHONE, bypass_csp=True)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.add_init_script(f"localStorage.setItem('lang','en');localStorage.setItem('theme','{theme}');localStorage.setItem('view','heat');localStorage.setItem('src','local')")
+        cdp = ctx.new_cdp_session(pg)
+        pg.goto(URL + "/#/")
+        pg.wait_for_function("S.b && document.querySelector('#hm')")
+        pg.wait_for_timeout(300)
+        pg.evaluate("document.querySelector('#hm').scrollIntoView({block: 'center'})")
+        pg.wait_for_timeout(1200)
+        k = pg.evaluate("HROWS.findIndex(r => r.x)")
+        cv = pg.evaluate("(() => { const r = document.querySelector('#hm').getBoundingClientRect(), sc = document.querySelector('#hmScroll'); return [r.left, r.top, sc.scrollTop]; })()")
+        ty = cv[1] + HM_HEAD + k * HM_ROW - cv[2] + 9
+        tap(cdp, cv[0] + 200, ty)
+        r = pg.evaluate("[location.hash, !document.querySelector('#tip').hidden]")
+        check(f"phone {theme}: a first tap on the heatmap shows the readout and does not open", r == ["#/", True], r)
+        tap(cdp, cv[0] + 200, ty)
+        pg.wait_for_timeout(300)
+        check(f"phone {theme}: a second tap on the same cell opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+        ctx.close()
+    check("no page errors or console errors on the phone", not errors and not console, errors + console)
+    b.close()
+
+
+# ---------- keys, labels and forms (4): a saved value that breaks nothing, real links, focus kept, clusters, Escape, plain headers ----------
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    errors = []
+    base = "localStorage.setItem('lang','en');localStorage.setItem('theme','dark');localStorage.setItem('src','all');localStorage.setItem('view','heat')"
+
+    # a saved group list that is not a list of names: the page still opens
+    for bad in ("5", "{}", '"x"', '[1, null, "Internet"]'):
+        ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.add_init_script(base)
+        pg.goto(URL + "/#/")
+        pg.evaluate(f"localStorage.setItem('treeOpen', {json.dumps(bad)})")
+        pg.reload()
+        try:
+            pg.wait_for_function("S.b && document.querySelector('#tree .node')", timeout=8000)
+            ok = True
+        except Exception:
+            ok = False
+        check(f"a saved group list of {bad} does not stop the page", ok and not errors, errors[-1:] if errors else "")
+        ctx.close()
+
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + base)
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+
+    # the chart's label with no reply: names the target, never Infinity
+    pg.evaluate("localStorage.setItem('src', 'local')")
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#chart')")
+    pg.evaluate("S.det.points = S.det.points.map(p => [p[0], null, 100, null, []]); drawChart();")
+    lbl = pg.get_attribute("#chart", "aria-label")
+    check("a target with no reply is labelled as such, not as Infinity", "Infinity" not in lbl and "No reply" in lbl, lbl)
+    pg.evaluate("localStorage.setItem('src', 'all')")
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+
+    # Escape with a dialog open closes the dialog and leaves the page where it is
+    pg.goto(URL + "/#/t/internet-quad9")
+    pg.wait_for_function("S.det && S.id === 'internet-quad9'")
+    pg.evaluate("const d = $('#udlg'); d.innerHTML = '<p>Update</p>'; d.showModal();")
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(200)
+    r = pg.evaluate("[$('#udlg').open, S.id, location.hash]")
+    check("Escape closes an open dialog and stays on the target", r == [False, "internet-quad9", "#/t/internet-quad9"], r)
+
+    # clusters: the lede names the biggest, the rail the rest; with a local site named the rail starts from the biggest
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    rail = "[...document.querySelectorAll('.rail .alert')].filter(a => a.innerText.includes('point at the same hop')).map(a => a.innerText)"
+    check("clusters: the lede's cluster is not repeated in the rail", not any("100.70.42.1" in x for x in pg.evaluate(rail)) and any("198.51.100.1" in x for x in pg.evaluate(rail)), pg.evaluate(rail))
+    pg.evaluate("S.b = {...S.b, local: 'porto'}; renderDash();")
+    r = pg.evaluate(rail)
+    check("clusters: with a local site named, the rail shows both clusters", len(r) == 2 and any("100.70.42.1" in x for x in r), r)
+    pg.evaluate("S.b = {...S.b, local: null}; renderDash();")
+
+    def keyboard():
+        # the keyboard: a name is a link, Enter opens the target, from the table and from the cards
+        pg.click("[data-view=table]")
+        pg.wait_for_selector("#tw tbody a.nm")
+        pg.focus("#tw tbody tr[data-open] a.nm")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("S.id && S.det")
+        check("table: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+        pg.goto(URL + "/#/")
+        pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+        pg.click("[data-view=cards]")
+        pg.wait_for_selector("[data-card] a.nm")
+        pg.focus("[data-card] a.nm")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("S.id && S.det")
+        check("cards: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+
+        # a refresh keeps the focus on the same name
+        pg.goto(URL + "/#/")
+        pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+        pg.click("[data-view=table]")
+        pg.wait_for_selector("#tw tbody a.nm")
+        pg.focus("#tw tbody tr[data-open] a.nm")
+        before = pg.evaluate("document.activeElement.closest('[data-open]').dataset.open")
+        pg.evaluate("refresh()")
+        pg.wait_for_timeout(800)
+        after = pg.evaluate("document.activeElement.closest('[data-open]') && document.activeElement.closest('[data-open]').dataset.open")
+        check("a 60 s refresh keeps the focus on the same name", before and before == after, [before, after])
+
+        # headers: a column that does not sort is not a button
+        pg.click("[data-view=table]")
+        pg.wait_for_selector("#tw thead")
+        check("table: only the sortable headers are buttons", pg.evaluate("document.querySelectorAll('#tw thead th button:not([data-sortk])').length") == 0)
+        pg.goto(URL + "/#/t/internet-cloudflare-dns")
+        pg.wait_for_function("S.det && S.trace && S.trace.cur")
+        pg.evaluate("document.querySelector('#rawd').open = true")
+        pg.wait_for_timeout(200)
+        check("target: the hop and raw table headers are plain", pg.evaluate("document.querySelectorAll('table.hops thead button, #raw thead button').length") == 0)
+
+    soft_steps = [keyboard]
+    for step in soft_steps:
+        try:
+            step()
+        except Exception as e:
+            check(f"keyboard step {step.__name__} ran", False, type(e).__name__)
+    check("no page errors", not errors, errors)
+    ctx.close()
+    b.close()
+
+
+# ---------- words and numbers (5): both languages carry the same keys, the Portuguese numbers and plurals, names for every group and dialog ----------
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    errors = []
+
+    def ev(js):                  # a step that fails on the page is one failed check, not a stopped run
+        try:
+            return pg.evaluate(js)
+        except Exception as e:
+            errors.append(f"evaluate: {str(e)[:80]}")
+            return None
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + "if (!sessionStorage.getItem('w5')) { sessionStorage.setItem('w5', '1'); localStorage.setItem('lang', 'en'); localStorage.setItem('theme', 'dark'); localStorage.setItem('src', 'all'); }")
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    r = ev("""(() => { const e = I18N.en, p = I18N.pt;
+      const same = Object.keys(e).sort().join() === Object.keys(p).sort().join();
+      const arity = Object.keys(e).filter(k => typeof e[k] === 'function' && typeof p[k] === 'function' && e[k].length !== p[k].length);
+      return [same, arity]; })()""")
+    check("both languages have the same keys, with the same arguments", r == [True, []], r)
+    gone = ["degraded", "degradedS", "latencyS", "worst", "vantage", "lastRound", "routeChanged", "cAge", "cHop", "sKind", "worstAt", "rmapNow", "rmapBefore", "groupCell"]
+    check("no key nothing reads is left", not any(k in I18N.get("en", {}) for k in gone) if False else ev(f"{json.dumps(gone)}.every(k => !(k in I18N.en) && !(k in I18N.pt))"))
+    check("one target is answered in the singular", ev("[I18N.en.fBad(1, 5), I18N.en.fClear(1, '')]") == ["<b>1 of 5 targets needs attention.</b>", "The target answers normally."])
+    check("the Portuguese singular agrees too", ev("[I18N.pt.fBad(1, 5), I18N.pt.fClear(1, '')]") == ["<b>1 de 5 alvos precisa de atenção.</b>", "O alvo responde normalmente."])
+    msg = ev("I18N.pt.httpErr(500)")
+    check("the Portuguese error is not English", msg is not None and "HTTP" not in msg, msg)
+    check("the search field and the groups are named", ev("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label')]") == ["Search", "Groups"])
+    check("the groups of the page are named: view, colour, range", ev("[...document.querySelectorAll('[role=group]')].every(g => g.getAttribute('aria-label'))"))
+    check("the update and target dialogs are named", ev("[$('#tdlg').getAttribute('aria-labelledby'), $('#udlg').getAttribute('aria-labelledby')]") == ["tdlgT", "udlgT"])
+
+    # the overview with no targets points at Add target when a target can be added
+    ev("S.b = {...S.b, targets: [], editable: true}; renderDash();")
+    check("no targets yet: the empty overview offers Add target", ev("!!document.querySelector('#view .empty [data-act=tadd]')"))
+    pg.reload()
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+
+    # the AS name of a block is the one from its own trace, not the main one
+    r = ev("""(() => { S.trace = { asn_names: { AS64500: 'AS64500 - Alpha Net' }, ptr_names: {} };
+      const own = ipCell({ ip: '10.0.0.1', asn: 'AS64500' }, '', { asn_names: { AS64500: 'AS64500 - Beta Net' }, ptr_names: {} });
+      return [own.includes('Beta Net'), own.includes('Alpha Net')]; })()""")
+    check("a site's AS name comes from its own traceroute", r == [True, False], r)
+
+    # Portuguese: one place for the decimal sign, the words of the page in Portuguese
+    ctx.close()
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + "localStorage.setItem('lang', 'pt'); localStorage.setItem('theme', 'dark'); localStorage.setItem('src', 'all'); localStorage.setItem('view', 'heat');")
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    r = ev("[ms(12.5), ms(1.5), pct(0.5), fmtTick(2.5)]")
+    check("Portuguese numbers use the decimal comma", r[:2] == ["12,5", "1,50"] and r[2].startswith("0,5") and r[3] == "2,5", r)
+    check("Portuguese: the search, the groups and the view are named in Portuguese",
+          ev("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label'), $('[data-view]').closest('[role=group]').getAttribute('aria-label')]") == ["Pesquisar", "Grupos", "Vista"])
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#trace h2')")
+    check("Portuguese: the traceroute heading is the same name", pg.text_content("#trace h2") == "Traceroute · mtr")
+    check("no page errors", not errors, errors)
+    ctx.close()
+    b.close()
+
 
 # ---------- the targets page: its own server on a temporary targets.ini, with a password ----------
 import argparse  # noqa: E402
@@ -345,6 +748,29 @@ with sync_playwright() as p:
     pg.wait_for_function("document.querySelector('#view').dataset.page === 'dash'", timeout=3000)
     check("a group picked on the targets page opens", pg.evaluate("location.hash") == "#/?g=Internet"
           and pg.text_content("#view h1") == "Internet")
+
+    def signout_and_save():
+        # the sign-out is a form that POSTs; no link in the page still does a GET
+        pg.goto(EDIT_URL + "/#/")
+        pg.wait_for_function("S.b && S.b.auth")
+        r = pg.evaluate("[document.querySelector('#out').tagName, document.querySelector('#out').method, document.querySelector('#out').getAttribute('action'), document.querySelector('#out button').textContent, document.querySelector('a[href=\"/logout\"]') === null]")
+        check("sign out is a POST form, and no link still does a GET", r == ["FORM", "post", "/logout", "Sign out", True], r)
+
+        # a double press of Save sends one request
+        posts = []
+        pg.on("request", lambda rq: posts.append(rq.url) if rq.method == "POST" and rq.url.endswith("/api/targets") else None)
+        pg.click("[data-act=tadd]")
+        pg.fill("#tform [name=group]", "Internet")
+        pg.fill("#tform [name=name]", "Twice")
+        pg.fill("#tform [name=address]", "9.9.9.10")
+        pg.evaluate("(() => { const f = document.querySelector('#tform'); f.requestSubmit(); f.requestSubmit(); })()")
+        pg.wait_for_function("!TG.busy && TG.data.targets.some(x => x.name === 'Twice')")
+        pg.wait_for_timeout(300)
+        check("a double press of Save sends one request", len(posts) == 1, len(posts))
+    try:
+        signout_and_save()
+    except Exception as e:
+        check('sign out and a double Save ran', False, type(e).__name__)
     check("no page errors", not errors, errors)
     b.close()
 srv.shutdown()
