@@ -296,7 +296,7 @@ jobs:
         run: |
           sudo env SMOKETRACE_SRC="$PWD" sh install.sh
           test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
-          PW=$(sudo sed -n 's/^PASSWORD=//p' /etc/smoketrace.env)
+          PW=$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)
           test "$(printf %s "$PW" | wc -c)" = 48
           systemctl is-active --quiet smoketrace
           curl -sf http://127.0.0.1:8099/livez
@@ -305,11 +305,11 @@ jobs:
       - name: Settings written by hand survive a second run, and the PASSWORD stays
         run: |
           echo "AGENTS='porto=ci-porto-token-0123456789'" | sudo tee -a /etc/smoketrace.env > /dev/null
-          PW=$(sudo sed -n 's/^PASSWORD=//p' /etc/smoketrace.env)
+          PW=$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)
           sudo env SMOKETRACE_SRC="$PWD" sh install.sh
           sudo grep -qx "AGENTS='porto=ci-porto-token-0123456789'" /etc/smoketrace.env
           test "$(sudo grep -c '^PASSWORD=' /etc/smoketrace.env)" = 1
-          test "$(sudo sed -n 's/^PASSWORD=//p' /etc/smoketrace.env)" = "$PW"
+          test "$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)" = "$PW"
           test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
           systemctl is-active --quiet smoketrace
           curl -sf http://127.0.0.1:8099/livez
@@ -344,7 +344,7 @@ jobs:
           sudo systemctl disable --now smoketrace
 
   image:
-    needs: [container]
+    needs: [container, install]
     # images are only published from main (latest) and version tags
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
