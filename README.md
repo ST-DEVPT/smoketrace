@@ -123,12 +123,14 @@ docker run --rm -p 127.0.0.1:8099:8099 --read-only --tmpfs /data --cap-drop ALL 
 Then open `http://127.0.0.1:8099`. The demo needs no probing capability, so it drops them all; its database is a
 file in `/data`, which the `--tmpfs` line makes writable, and it vanishes when the demo stops.
 
-**1. Get the compose file and set a password.** Create a file named `.env` next to it, with the password for the page:
+**1. Get the compose file and set a password.** This creates a file named `.env` next to it, with a random
+password for the page, and shows it. Keep the line that `cat` prints: it is your sign-in password.
 
 ```bash
 mkdir smoketrace && cd smoketrace
 curl -O https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/docker-compose.yml
-printf 'PASSWORD=a-long-password-for-the-page\n' > .env
+printf 'PASSWORD=%s\n' "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > .env
+cat .env
 ```
 
 **2. Start it:**
@@ -406,14 +408,16 @@ is the same:
 ```yaml
     environment:
       DB: mariadb://smoketrace@db.lan:3306/smoketrace     # mysql:// works too
-      DB_PASSWORD: the-database-password                  # or mariadb://smoketrace:password@db.lan/smoketrace
+      DB_PASSWORD: <the generated password>               # or mariadb://smoketrace:password@db.lan/smoketrace
 ```
 
-Create the database and a user for it once; smoketrace makes its tables at the first start:
+Create the database and a user for it once; smoketrace makes its tables at the first start. Make the password
+the same way as the page's, with `head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'`, and use it in the
+statements below and as `DB_PASSWORD`:
 
 ```sql
 CREATE DATABASE smoketrace;
-CREATE USER 'smoketrace'@'%' IDENTIFIED BY 'the-database-password';
+CREATE USER 'smoketrace'@'%' IDENTIFIED BY '<the generated password>';
 GRANT ALL ON smoketrace.* TO 'smoketrace'@'%';
 ```
 

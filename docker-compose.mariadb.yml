@@ -1,8 +1,8 @@
 # smoketrace server with its history in MariaDB instead of SQLite: docker-compose.yml plus a database of its own.
 #
 # Before the first start, create a file named .env next to this one, with two lines:
-#   PASSWORD=a-long-password-for-the-page
-#   DB_PASSWORD=a-long-password-for-the-database
+#   PASSWORD=<random, e.g. from: head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'>
+#   DB_PASSWORD=<random, made the same way>
 # DB_PASSWORD is used twice, by smoketrace and by MariaDB, so both always agree. Optional: TZ=Europe/Lisbon.
 # In .env, put a value that holds a '$' inside single quotes. Without both, compose refuses to start.
 #

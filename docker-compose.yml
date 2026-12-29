@@ -1,7 +1,7 @@
 # smoketrace server: probes from this machine, keeps the history, sends alerts and serves the page on port 8099.
 #
 # Before the first start, create a file named .env next to this one, with at least a password for the page:
-#   PASSWORD=a-long-password-for-the-page
+#   PASSWORD=<random, e.g. from: head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'>
 # Optional, in .env too: TZ=Europe/Lisbon (the time zone for the logs; UTC if unset). In .env, put a value that
 # holds a '$' inside single quotes. Without PASSWORD, compose refuses to start: there is no default password.
 #
