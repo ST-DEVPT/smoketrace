@@ -894,7 +894,38 @@ def test_a_failing_fping_leaves_the_tcp_numbers_of_its_round():
         st.tcp_ping, st.run = real_tcp, real_run
 
 
-# verifier 4B: partial traces of one route never start a route
+# verifier 4B: partial traces of one route never start a route, and chart, Events, Timeline, heatmap and /metrics agree
+def test_chart_events_timeline_ticks_and_metrics_agree_on_routes():
+    T = 1_000_000_000
+    A = [hop(1, "s0"), hop(2, "a1"), hop(3, "a2")]
+    B = [hop(1, "s0"), hop(2, "b1"), hop(3, "b2")]
+    seq = [(T + o, h) for o, h in ((0, A), (300, A), (600, [hop(1, "s0"), hop(2, None), hop(3, "b2")]), (900, B),
+                                   (1200, A), (1500, None), (1800, A))]
+    now = T + 1850
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        for ts, h in seq:
+            tr = [("local", "t", ts, json.dumps(h), st.path_key(h))] if h else []
+            st.store(db, [("local", "t", ts, 10.0, 0.0, 0.1, "[10.0]")], tr, now)
+        tgt = st.make_target("t", "g", "T", "10.0.0.9")
+        with st.db_open(db) as c:
+            d_ = st.target_detail(c, "local", tgt, 86400, now)
+            chart = [(s["label"], s["from"]) for s in d_["segments"] if s["change"]]
+            events = [(e["from"], e["to"], e["ts"]) for e in d_["events"] if e["kind"] == "route"]
+            assert chart == [("B", T + 600), ("A", T + 1200)]
+            assert sorted(events, key=lambda x: x[2]) == [("A", "B", T + 600), ("B", "A", T + 1200)]
+            b = st.board(c, ["local"], "local", [tgt], 86400, now)
+            bt = b["targets"][0]
+            width = st.BOARD_BUCKET.get(86400, 900)
+            start = (now - 86400) // width * width
+            assert bt["route_changes"] == 2 and bt["rc"] == sorted({(ts - start) // width for ts in (T + 600, T + 1200)})
+            timeline = [e for e in b["events"] if e["kind"] == "route"]
+            assert len(timeline) == 2 and all(e["from"] is None and e["to"] is None for e in timeline)   # no letter the board cannot give
+            m = st.metrics(c, ["local"], [tgt], now)
+            assert "smoketrace_route_changes_24h{" in m and m.count("} 2\n") == 1
+
+
 def test_partial_traces_of_one_route_are_no_change():
     A = [hop(1, "s0"), hop(2, "a1"), hop(3, "a2")]
     with tempfile.TemporaryDirectory() as d:

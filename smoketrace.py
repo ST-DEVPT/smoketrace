@@ -2476,8 +2476,9 @@ def hop_info(db, hops, loss=None):
             "ptr": ptr_of(db, [h["ip"]]).get(h["ip"])}
 
 
-def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, stats=None):
-    """Status and route changes of one target as one source saw them, newest first."""
+def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, stats=None, letters=True):
+    """Status and route changes of one target as one source saw them, newest first. Route letters come from segs, so
+    they match the chart only when segs is the whole history (target_detail); letters=False gives none (the board)."""
     if rows is None:
         rows = db.execute("SELECT ts, median, loss, jitter, rtts FROM ping WHERE source=? AND target=? AND ts>=? "
                           "ORDER BY ts", (src, t["id"], since)).fetchall()
@@ -2491,8 +2492,9 @@ def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, s
         stats = [status(r[1], r[2]) for r in rows]
     ev = [{"ts": ts, "kind": "status", "target": t["id"], "source": src, "from": a, "to": b}
           for ts, a, b in status_events(zip((r[0] for r in rows), stats))]
-    ev += [{"ts": s["from"], "kind": "route", "target": t["id"], "source": src, "from": label(segs[k - 1]["route"]),
-            "to": label(s["route"])} for k, s in enumerate(segs) if k > 0 and s["from"] >= since]
+    ev += [{"ts": s["from"], "kind": "route", "target": t["id"], "source": src,
+            "from": label(segs[k - 1]["route"]) if letters else None, "to": label(s["route"]) if letters else None}
+           for k, s in enumerate(segs) if k > 0 and s["from"] >= since]
     return sorted(ev, key=lambda e: -e["ts"])
 
 
@@ -2548,14 +2550,14 @@ def board(db, sources, src, targets, rng, now, seen=None):
             if m is not None:
                 cmed[i].append(m)
         segs, _ = route_segments(paths)
-        changes = [sg["from"] for k, sg in enumerate(segs) if k > 0]
+        changes = [sg["from"] for k, sg in enumerate(segs) if k > 0 and sg["from"] >= now - rng]   # this board's own window, as the chart and the events use
         meds = []
         for i, c in enumerate(cmed):
             v = round(statistics.median(c), 1) if c else None
             meds.append(v)
             if v is not None:
                 fleet[i].append(v)
-        evs = target_events(db, src, t, start, now, rows, segs, base, stats)
+        evs = target_events(db, src, t, now - rng, now, rows, segs, base, stats, letters=False)
         events += evs
         by = {x: seen[x, t["id"]] for x in probers(t, sources)} if len(sources) > 1 else None
         out.append({"id": t["id"], "name": t["name"], "group": t["group"], "host": t["host"], "probe": t["probe"],
