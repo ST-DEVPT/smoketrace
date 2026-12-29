@@ -89,25 +89,23 @@ and reads the traceroute for you.
 
 ## Why smoketrace?
 
-Several tools watch latency or reachability. This table compares what each one is for. The facts in it come from
-each project's own README or documentation, checked on 2026-12-29; "not checked" means the page did not say.
+Several tools watch latency or reachability. This is what each one is built around. The facts come from each
+project's own documentation, checked on 2026-12-29.
 
-| | smoketrace | SmokePing | Uptime Kuma | Gatus | Prometheus + smokeping_prober + Grafana | Trippy | PingPlotter |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Checks beyond ping and TCP (HTTP, keyword, TLS) | no | yes, HTTP probes | yes | yes | not checked | no | not checked |
-| Public status page | no | not checked | yes | yes | not checked | no | not checked |
-| Route history beside the latency | yes, about 30 days | no (its traceroute probe gives RTT only) | not stated | not stated | not checked | live only, in memory | yes, 10 minutes on the free edition |
-| Shortest interval | 60 seconds | not checked | 20 seconds (the example in its README) | not checked | about 1 second by default (smokeping_prober) | live | not checked |
-| Alert channels | Discord, ntfy, webhook | email or a command (not checked verbatim) | not checked | Slack, Teams, PagerDuty, Telegram and more | through Alertmanager (not checked) | none | not checked |
-| Price and licence | free, MIT | free, GPL-2.0 | free, MIT | free, Apache-2.0 | free (licences not checked) | free, Apache-2.0 | paid; a free edition for one target |
+| | smoketrace | SmokePing | Uptime Kuma / Gatus | Prometheus + smokeping_prober + Grafana | Trippy | PingPlotter |
+| --- | --- | --- | --- | --- | --- | --- |
+| What it measures | ping, TCP, DNS, mtr | ping, DNS, HTTP and more through probes | HTTP, TCP, ping, DNS and more | ping | a traceroute | a traceroute |
+| Route history beside the latency | yes, 30 days | no, its traceroute probe gives RTT only | not in their feature lists | not in the stack | live only | yes, 10 minutes in the free edition |
+| Several sites | yes, agents (push or pull) | yes, slaves | Gatus: remote instances, experimental | one prober per site | one instance per machine | the Cloud plan only |
+| How often | every 5 min by default, down to 60 s | every 5 min by default | Kuma: 20 s in its example; set per check | every second | continuously | continuously |
+| What you run | one container | Perl, RRDtool, fping and a web server | one service (Node.js, or a Go binary) | three services | a terminal program | a desktop program |
+| Licence | MIT | GPL-2.0 | MIT / Apache-2.0 | Apache-2.0 (prober) | Apache-2.0 | commercial; free edition for one target |
 
-Where the others are ahead: Uptime Kuma and Gatus check HTTP and keywords and publish status pages, which
-smoketrace does not. Gatus has far more alert channels. SmokePing keeps its history in RRD files, where
-smoketrace keeps 30 days. smokeping_prober samples much faster than smoketrace's 60 seconds. PingPlotter has the
-same kind of route history, and it is the closest rival here.
-
-Uptime Kuma or Gatus run well beside smoketrace for the HTTP checks and a status page, and smoketrace shows what
-their checks cannot: the route behind a latency change.
+Uptime Kuma and Gatus check HTTP and keywords and publish status pages, which smoketrace does not, and Gatus
+sends alerts to far more channels. SmokePing keeps its history in RRD files, where smoketrace keeps 30 days, and
+smokeping_prober samples about once a second, where smoketrace's shortest interval is 60 seconds. PingPlotter has
+the same kind of route history, and it is the closest rival here. Uptime Kuma or Gatus run well beside smoketrace
+for the HTTP checks and a status page; smoketrace shows what those checks cannot: the route behind a latency change.
 
 ## Install
 
