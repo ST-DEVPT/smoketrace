@@ -2329,6 +2329,31 @@ def test_alert_queue_keeps_the_down_and_retries_a_429_once():
         sink.server_close()
 
 
+def test_a_release_is_marked_as_alerted_only_once_it_is_queued():
+    saved, sent = st.ALERTS, []
+    st.ALERTS = st.Alerter(webhook="http://127.0.0.1:9/none")
+    fetch = lambda: {"version": "9.9.8", "url": None}
+
+    def broken(ev):
+        raise OSError("queue broke")
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            db = new_db(d, "q.db")
+            st.init_db(db, "local")
+            st.ALERTS.send = broken
+            try:
+                st.check_release(db, fetch)
+            except OSError:
+                pass
+            st.ALERTS.send = lambda ev: sent.append(ev)
+            st.check_release(db, fetch)          # not marked by the failed try: alerted now
+            st.check_release(db, fetch)          # marked now: not again
+            assert len(sent) == 1
+    finally:
+        st.ALERTS = saved
+        st.LATEST.update(version=None, url=None)
+
+
 # ---------- the dashboard ----------
 
 def test_board_minis_compare_and_gzip():

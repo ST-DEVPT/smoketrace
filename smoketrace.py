@@ -1087,15 +1087,16 @@ def check_release(path, fetch=fetch_latest, now=None):
         return
     with db_open(path) as db:
         row = db.execute("SELECT v FROM meta WHERE k='alerted_release'").fetchone()
-        if row and row[0] == got["version"]:
-            return
-        db.execute("INSERT OR REPLACE INTO meta VALUES ('alerted_release', ?)", (got["version"],))
+    if row and row[0] == got["version"]:
+        return
     log(f"smoketrace {got['version']} is out (this server runs {VERSION})")
     if ALERTS.enabled():
         ALERTS.send({"kind": "release", "level": "release", "source": Handler.sources[0], "target": None,
                      "title": f"smoketrace {got['version']} is out", "url": got["url"] or PUBLIC_URL,
                      "lines": [f"This server runs {VERSION}.", "Update: docker compose pull && docker compose up -d "
                                "(on the server and at every site)"]})
+    with db_open(path) as db:           # marked only now: if the send raised, the next look tries again
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('alerted_release', ?)", (got["version"],))
 
 
 def release_checker(path):
