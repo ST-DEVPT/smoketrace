@@ -1438,7 +1438,7 @@ function mainView(list) {
 }
 function heatLegend() {
   const items = S.mode === "latency" ? [["--lat-0", t("usual")], ["--lat-1", "×1.5"], ["--lat-2", "×2.5"]]
-    : S.mode === "loss" ? [["--cell-ok", "0 %"], ["--cell-warn", `< ${S.b.loss_crit} %`], ["--cell-crit", `≥ ${S.b.loss_crit} %`], ["--cell-down", "100 %"]]
+    : S.mode === "loss" ? [["--cell-ok", "0 %"], ["--cell-warn", `< ${dec(String(S.b.loss_crit))} %`], ["--cell-crit", `≥ ${dec(String(S.b.loss_crit))} %`], ["--cell-down", "100 %"]]
     : [["--cell-ok", t("ok")], ["--cell-warn", t("warn")], ["--cell-crit", t("crit")], ["--cell-down", t("down")]];
   return `<span class="legend">${items.map(([c, l]) => `<span><i style="--c:var(${c})"></i>${esc(l)}</span>`).join("")}
     <span><i class="dash"></i>${t("noDataCell")}</span><span><i class="tick"></i>${t("routeTick")}</span></span>`;
@@ -1872,7 +1872,7 @@ function renderDetail() {
   $("#legend").innerHTML = `<span><i class="lg-line" style="--c:var(--accent)"></i>${t("cMedian")}${others.length ? ` · ${esc(d.source)}` : ""}</span>
     ${others.map((s, k) => `<span><i class="lg-line" style="--c:var(--src-${Math.min(k + 2, 3)})"></i>${esc(s.name)}</span>`).join("")}
     <span><i class="lg-smoke"></i>${t("smoke", d.pings)}</span>
-    <span><i class="lg-sq" style="--c:var(--cell-warn)"></i>${esc(t("lossLt", d.loss_crit + NB + "%"))}</span><span><i class="lg-sq" style="--c:var(--cell-crit)"></i>≥ ${d.loss_crit}${NB}%</span>
+    <span><i class="lg-sq" style="--c:var(--cell-warn)"></i>${esc(t("lossLt", dec(String(d.loss_crit)) + NB + "%"))}</span><span><i class="lg-sq" style="--c:var(--cell-crit)"></i>≥ ${dec(String(d.loss_crit))}${NB}%</span>
     ${routes.length ? `<span>${t("routesL")} ${routes.map(s => rb(s.label, s.route)).join(" ")}</span>` : ""}`;
   favicon(); drawChart(); renderTrace(); renderHops(); renderEvents();
   if ($("#rawd").open) renderRaw();
