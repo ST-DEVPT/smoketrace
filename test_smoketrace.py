@@ -177,6 +177,22 @@ def test_a_bool_or_a_digit_is_not_a_port():
     assert st.parse_host("tcp://1.1.1.1:²")["port"] is None
 
 
+def test_a_reload_waits_for_a_page_edit():
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.ini")
+        f.write_text("[Lan]\nRouter = 192.168.1.1\n", encoding="utf-8")
+        a = args(targets=f)
+        st.apply_config(a, st.load_config(a))
+        f.write_text("[Lan]\nRouter = 192.168.1.1\nNAS = 192.168.1.2\n", encoding="utf-8")
+        os.utime(f, (7000, 7000))
+        done = threading.Event()
+        with st.EDIT_LOCK:                                   # an edit in progress holds the lock
+            threading.Thread(target=lambda: (st.maybe_reload(a), done.set()), daemon=True).start()
+            assert not done.wait(0.3), "maybe_reload ran while the page edit held the lock"
+        assert done.wait(5)
+        assert [t["id"] for t in st.Handler.targets] == ["lan-router", "lan-nas"]
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)

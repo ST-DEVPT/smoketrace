@@ -2889,25 +2889,30 @@ def demo_db(configured):
 CONFIG = {"stamp": None, "files": [], "source": "demo", "edited": None, "args": None}
 
 
-def apply_config(a, cfg):
+def apply_config(a, cfg, seen=None):
+    """`seen`: the stamp taken before the config was read, when the files are the same ones (see maybe_reload)."""
     global STEP, PINGS
     STEP, PINGS = cfg["step"], cfg["pings"]
     Handler.targets, Handler.agents, Handler.sources = cfg["targets"], cfg["agents"], [a.name, *cfg["agents"]]
-    CONFIG.update(files=cfg["files"], stamp=stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"], args=a)
+    CONFIG.update(files=cfg["files"], stamp=seen or stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"], args=a)
     BOARD_CACHE.clear()
 
 
 def maybe_reload(a):
-    """Re-read the config when any file it came from changed; a broken edit keeps the last good config."""
-    if stamp(CONFIG["files"]) == CONFIG["stamp"]:
-        return
-    try:
-        cfg = load_config(a)
-    except (SystemExit, Exception) as e:       # any failure keeps the last good config running
-        CONFIG["stamp"] = stamp(CONFIG["files"])     # do not retry the same broken edit every round
-        log(f"config not reloaded, keeping the last one: {e}")
-        return
-    apply_config(a, cfg)
+    """Re-read the config when any file it came from changed; a broken edit keeps the last good config. Under
+    EDIT_LOCK, so a page edit cannot land between the read and the stamp; the stamp is taken before the read,
+    so a change made while reading is seen by the next round."""
+    with EDIT_LOCK:
+        before = stamp(CONFIG["files"])
+        if before == CONFIG["stamp"]:
+            return
+        try:
+            cfg = load_config(a)
+        except (SystemExit, Exception) as e:       # any failure keeps the last good config running
+            CONFIG["stamp"] = before                 # do not retry the same broken edit every round
+            log(f"config not reloaded, keeping the last one: {e}")
+            return
+        apply_config(a, cfg, before if cfg["files"] == CONFIG["files"] else None)
     log(f"config reloaded: {len(cfg['targets'])} targets, agents {', '.join(cfg['agents']) or 'none'}")
 
 
