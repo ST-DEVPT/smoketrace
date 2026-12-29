@@ -862,6 +862,74 @@ def test_sessions_are_signed_out_and_survive_a_restart():
             srv.server_close()
 
 
+def test_http_bounds_and_order():
+    """Silent sockets are closed, a body is not read before its route and sender are known, each route has its own
+    limit, a refused body is read so the answer arrives, and redirects are never cached."""
+    assert st.MAX_PUSH == 8 << 20
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        host, port = srv.server_address
+        saved = st.Handler.timeout, st.PASSWORD, st.UPDATE_URL, st.CONFIG["source"]
+        st.Handler.timeout, st.PASSWORD, st.CONFIG["source"] = 0.5, "correct horse", "ini"   # editing is on
+        try:
+            s = socket.create_connection((host, port))                  # sends nothing
+            s.settimeout(3)
+            assert s.recv(1) == b""                                     # closed by the server after its timeout
+            s.close()
+
+            cookie = "smoketrace=" + st.session_value(int(time.time()) + 3600)
+
+            def answer(path, data=None, cookie=None):
+                headers = {"Content-Type": "application/json"} if data is not None else {}
+                req = urllib.request.Request(url + path, data=data, method="POST" if data is not None else "GET",
+                                             headers={**headers, **({"Cookie": cookie} if cookie else {})})
+                try:
+                    with st.OPENER.open(req, timeout=5) as r:
+                        return r.status, r.headers
+                except urllib.error.HTTPError as e:
+                    return e.code, e.headers
+            assert answer("/login", b"x" * 5000)[0] == 413            # a sign-in body is 4 KB at most
+            assert answer("/api/nowhere", b"x" * (2 << 20))[0] == 404  # the route is checked before the body
+            assert answer("/api/update", b"", cookie)[0] == 404        # an empty update is allowed: no UPDATE_URL
+            assert answer("/api/update", b"x" * 5000, cookie)[0] == 413  # but not a long one
+            code, hdrs = answer("/")                                   # not signed in: sent to the sign-in page
+            assert code == 303 and hdrs["Cache-Control"] == "no-store"
+            code, _ = answer("/api/agent/push", b"x" * 100_000)        # a bad token: refused after the body is read
+            assert code == 401
+        finally:
+            st.Handler.timeout, st.PASSWORD, st.UPDATE_URL, st.CONFIG["source"] = saved
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_the_server_bounds_its_threads():
+    """Past its slots a connection is closed at once, and the slots come back when a silent client is dropped."""
+    with tempfile.TemporaryDirectory() as d:
+        db, _, _ = server_with(d)
+        srv = st.Server(("127.0.0.1", 0), st.Handler)
+        srv.slots = threading.BoundedSemaphore(1)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        saved = st.Handler.timeout
+        st.Handler.timeout = 0.5
+        try:
+            held = socket.create_connection(srv.server_address)         # takes the only slot, sends nothing
+            time.sleep(0.2)
+            try:
+                urllib.request.urlopen(url + "/livez", timeout=3).read()
+                raise AssertionError("a request past the slots must be closed")
+            except OSError:
+                pass
+            held.settimeout(3)
+            assert held.recv(1) == b""                                  # the slot is given back at the timeout
+            held.close()
+            assert call(url + "/livez") == "ok"
+        finally:
+            st.Handler.timeout = saved
+            srv.shutdown()
+            srv.server_close()
+
+
 def test_csp_allows_only_the_inline_scripts_sent():
     """Each inline script of the page actually sent is hashed in script-src: no 'unsafe-inline' for scripts."""
     import base64

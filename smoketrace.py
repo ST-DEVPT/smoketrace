@@ -66,7 +66,7 @@ MAX_POINTS = 600            # chart points per request; longer ranges are bucket
 RANGES = (3 * 3600, 86400, 7 * 86400, RETENTION_DAYS * 86400)
 AGENT_BACKLOG = 288         # rounds an agent keeps while the server is unreachable (one day)
 PULL_BATCH = 24             # rounds per pull; the server pulls again while an agent has more
-MAX_PUSH = 1 << 20          # bytes per pushed round
+MAX_PUSH = 8 << 20          # bytes per pushed round (a round is about 1 MB; 8 MB leaves room for a long trace)
 ALERT_ROUNDS = 2            # a new status or route must hold this many rounds before it is alerted
 SESSION_DAYS = 30
 PROBES = ("icmp", "tcp", "dns")
@@ -928,6 +928,19 @@ def read_json(r, limit):
     return json.loads(out)
 
 
+def read_body(rfile, size):
+    """`size` bytes of a request, within HTTP_TOTAL seconds: a socket timeout is per read, so a trickle never ends."""
+    deadline, out = time.monotonic() + HTTP_TOTAL, bytearray()
+    while len(out) < size:
+        chunk = rfile.read1(min(65536, size - len(out)))
+        if not chunk:
+            break
+        out += chunk
+        if time.monotonic() > deadline:
+            raise TimeoutError("request body too slow")
+    return bytes(out)
+
+
 def redirected(e, server):
     """A server that redirects is not followed: say where it points, so its address can be put in SERVER."""
     if 300 <= e.code < 400:
@@ -1646,6 +1659,8 @@ def run_listener(listen, token, ping_fn, trace_fn):
     lock = threading.Lock()
 
     class Pull(BaseHTTPRequestHandler):
+        timeout = 30            # a silent server does not hold a thread
+
         def do_GET(self):
             self.reply(200, b"ok") if self.path == "/livez" else self.reply(404, b"not found")
 
@@ -1655,7 +1670,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
                 return self.reply(401, b'{"error":"bad token"}')
             try:
                 size = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(min(max(size, 0), MAX_PUSH)))
+                body = json.loads(read_body(self.rfile, min(max(size, 0), MAX_PUSH)))
                 with lock:
                     state["targets"] = agent_targets(body["targets"])
                     take_steps(body)
@@ -1690,7 +1705,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
 
     threading.Thread(target=every_round, args=(one,), daemon=True).start()
     log(f"smoketrace agent: waiting for the server on {listen}")
-    ThreadingHTTPServer((host or "0.0.0.0", int(port)), Pull).serve_forever()
+    Server((host or "0.0.0.0", int(port)), Pull).serve_forever()
 
 
 PULL_ACK = {}
@@ -2438,6 +2453,31 @@ CSP = ("default-src 'self'; script-src %SCRIPTS%; style-src 'self' 'unsafe-inlin
        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
+class Server(ThreadingHTTPServer):
+    """A thread per request, but a bounded number: a request past the limit is closed at once, not queued for ever."""
+    request_queue_size = 64
+    slots = threading.BoundedSemaphore(128)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
+BODY_LIMIT = {"/login": 4096, "/api/targets": 65536, "/api/sites": 65536, "/api/update": 4096}   # bytes; a push: MAX_PUSH
+SIGNED_IN_POSTS = ("/api/targets", "/api/sites", "/api/update")
+
+
 @functools.lru_cache(maxsize=8)
 def csp(page):
     """The header for these exact bytes: the hash of each inline script. Browsers hash after newlines are made LF."""
@@ -2454,6 +2494,7 @@ def gzipped(body):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30            # seconds a socket may stay silent: one that sends nothing is closed
     db = None
     targets = []
     sources = ["local"]     # this probe first, then the agents
@@ -2572,9 +2613,17 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return self.send(400, b'{"error":"bad length"}', "application/json")
-        if not 0 < size <= MAX_PUSH:
-            return self.send(413, b'{"error":"too large"}', "application/json")
-        body = self.rfile.read(size)
+        limit = MAX_PUSH if path == "/api/agent/push" else BODY_LIMIT.get(path)
+        if limit is None:
+            return self.refuse(404, b'{"error":"not found"}', size)
+        # who is asking and how big the body is are settled before a byte of it is read
+        if path == "/api/agent/push" and not self.agent():
+            return self.refuse(401, b'{"error":"bad token"}', size)
+        if path in SIGNED_IN_POSTS and not signed_in(self.headers.get("Cookie")):
+            return self.refuse(401, b'{"error":"sign in"}', size)
+        if not 0 <= size <= limit or (size == 0 and path != "/api/update"):
+            return self.refuse(413, b'{"error":"too large"}', size)
+        body = read_body(self.rfile, size)
         if path == "/login" and PASSWORD:
             given = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
             key = login_key(self.client_ip())
@@ -2627,6 +2676,12 @@ class Handler(BaseHTTPRequestHandler):
         note_site(self.db, name, site_ip(json.loads(body).get("ip")) or site_ip(fwd or self.client_address[0]))
         ALERTS.check(self.db, name)
         self.json({"ok": True})
+
+    def refuse(self, code, body, size):
+        """An answer without the body's use. The body is read first, up to 4 MB: closing with it unread resets the
+        connection before the client has seen the answer, and an agent then takes it for a network fault."""
+        read_body(self.rfile, min(max(size, 0), 4 << 20))
+        self.send(code, body, "application/json")
 
     @classmethod
     def fresh_board(cls, db, src, rng, now):
@@ -2748,6 +2803,7 @@ class Handler(BaseHTTPRequestHandler):
     def redirect(self, where, cookie=None):
         self.send_response(303)
         self.send_header("Location", where)
+        self.send_header("Cache-Control", "no-store")
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
@@ -3166,7 +3222,7 @@ def main():
     timing = f"pings every {STEP} s" + (f", traces every {trace_rounds() * STEP} s" if trace_rounds() > 1 else "")
     log(f"smoketrace {VERSION}: {len(Handler.targets)} targets, sources {', '.join(Handler.sources)}, {timing}"
         f"{', ' + ', '.join(extras) if extras else ''}, http://{a.bind}:{a.port}")
-    ThreadingHTTPServer((a.bind, a.port), Handler).serve_forever()
+    Server((a.bind, a.port), Handler).serve_forever()
 
 
 if __name__ == "__main__":
