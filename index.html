@@ -206,14 +206,16 @@ table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th, td { height: 44px; padding: 0 12px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
 th:first-child, td:first-child { padding-left: 0; }
 th:last-child, td:last-child { padding-right: 0; }
-thead th { position: sticky; top: 0; z-index: 1; height: 32px; background: var(--bg); border-bottom-color: var(--line-2); }
-thead th button { all: unset; display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; cursor: pointer; font-size: 12px; font-weight: 500; color: var(--ink-3); }
+thead th { position: sticky; top: 0; z-index: 1; height: 32px; background: var(--bg); border-bottom-color: var(--line-2); font-size: 12px; font-weight: 500; color: var(--ink-3); }
+thead th button { all: unset; display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; cursor: pointer; font: inherit; color: inherit; }
 thead th button:hover, thead th button[aria-pressed="true"] { color: var(--ink); }
 th.num, td.num { text-align: right; }
 tbody tr[data-open] { cursor: pointer; }
 tbody tr[data-open]:hover td { background: var(--hover); }
 tr.grp td { height: 40px; padding-top: 14px; vertical-align: bottom; font-weight: 600; color: var(--ink); border-bottom-color: var(--line-2); }
 td .nm { font-weight: 600; }
+a.nm { color: inherit; text-decoration: none; }
+a.nm:hover { text-decoration: underline; text-underline-offset: 3px; }
 td .sub { display: block; font: 11.5px "Plex Mono", monospace; color: var(--ink-3); }
 .strip { width: 200px; height: 12px; }
 .dlt { margin-left: 6px; font-size: 11.5px; color: var(--warn-ink); }
@@ -352,6 +354,7 @@ td.act .link, .card .ft .link { display: inline-flex; align-items: center; min-h
 .rail .link, .upd .linkish, .side-foot .ver, .side-foot #out { display: inline-flex; align-items: center; min-height: 24px; }
 .side-foot button:not(.linkish) { min-height: 24px; }
 .side-foot #out { white-space: nowrap; min-width: 24px; justify-content: center; }
+.side-foot form#out { margin: 0; }
 .crumbs a { display: inline-flex; align-items: center; min-height: 24px; }
 table.tlist td { height: 44px; }
 table.tlist td.act { width: 1%; text-align: right; }
@@ -420,7 +423,7 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
   <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m11 11 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" autocomplete="off" spellcheck="false" aria-label="Search"><kbd>/</kbd></label>
   <nav id="tree" aria-label="Groups"></nav>
   <div class="upd" id="upd" hidden></div>
-  <div class="side-foot"><a id="ver" class="ver" target="_blank" rel="noopener" hidden></a><button data-act="lang" id="lang"></button><button data-act="theme" id="themeBtn"></button><span class="grow"></span><a class="linkish" id="out" href="/logout" hidden></a></div>
+  <div class="side-foot"><a id="ver" class="ver" target="_blank" rel="noopener" hidden></a><button data-act="lang" id="lang"></button><button data-act="theme" id="themeBtn"></button><span class="grow"></span><form method="post" action="/logout" id="out" hidden><button class="linkish"></button></form></div>
 </aside>
 <main class="main">
   <div class="offline-banner" id="banner" role="alert" hidden><span></span><button class="linkish" data-act="retry"></button></div>
@@ -691,12 +694,14 @@ const worstOf = list => list.reduce((w, x) => SEV[x.status] > SEV[w] ? x.status 
 const BRANGES = [[21600, "6 h"], [86400, "24 h"], [604800, "7 d"]];
 const DRANGES = [[10800, "3 h"], [86400, "24 h"], [604800, "7 d"], [2592000, "30 d"]];
 const pick = (v, ok, d) => ok.map(String).includes(String(v)) ? (typeof d === "number" ? +v : v) : d;   // a saved choice, if still valid
+// the groups left open: a saved value that is not a list of names is ignored, not fatal
+const savedOpen = () => { try { const v = JSON.parse(store.get("treeOpen", "[]")); return Array.isArray(v) ? v.filter(x => typeof x === "string") : []; } catch { return []; } };
 const S = {
   b: null, bAt: 0, offline: false, src: store.get("src", ""), range: pick(store.get("brange"), BRANGES.map(r => r[0]), 86400),
   view: pick(store.get("view"), ["heat", "table", "cards"], "heat"), mode: pick(store.get("hmode"), ["status", "latency", "loss"], "status"),
   sort: pick(store.get("sort"), ["sev", "name", "lat", "loss", "jit", "base", "rc"], "sev"), grouped: store.get("grouped", "1") === "1", tshown: 0,
   f: { g: "", st: new Set(), p: new Set(), rc: false, q: "", ids: new Set() },
-  open: new Set(JSON.parse(store.get("treeOpen", "[]"))), shut: new Set(), cards: 60, minis: {}, minisKey: "", tl: "all", dash: "#/",
+  open: new Set(savedOpen()), shut: new Set(), cards: 60, minis: {}, minisKey: "", tl: "all", dash: "#/",
   id: null, det: null, detErr: null, drange: pick(store.get("range"), DRANGES.map(r => r[0]), 86400), sel: null, vs: "route", trace: null,
   hover: null, geo: null, cmp: null, showCmp: store.get("cmp", "0") === "1", hm: null, hmGeo: null,
   traceFor: undefined, fromDash: false, place: null,
@@ -833,6 +838,7 @@ function route() {
   document.body.classList.remove("drawer");
   $("#tip").hidden = true;
   if ($("#tdlg").open) { TG.edit = null; $("#tdlg").close(); }
+  if ($("#udlg").open) $("#udlg").close();
   const page = { "/targets": "targets", "/sites": "sites" }[path];
   if (page) {
     if (S.id == null && !S.tpage) S.place = { y: scrollY, hm: $("#hmScroll")?.scrollTop || 0, tw: $("#tw")?.scrollTop || 0 };
@@ -982,8 +988,8 @@ function renderTargetList() {
       <td class="hide-s muted">${by(x)}</td><td class="hide-s muted">${lim(x)}</td>
       <td class="act">${d.editable ? `<button class="link" data-tedit="${esc(x.id)}">${t("tEdit")}</button>` : ""}</td></tr>`).join("")).join("");
   $("#tcount").textContent = t("shown", list.length, d.targets.length);
-  $("#tlist").innerHTML = `${list.length ? `<div class="tw" id="ttw"><table class="tlist"><thead><tr><th><button>${t("cTarget")}</button></th><th><button>${t("tAddress")}</button></th>
-      <th class="hide-s"><button>${t("tProbe")}</button></th><th class="hide-s"><button>${t("tProbedBy")}</button></th><th class="hide-s"><button>${t("tLimits")}</button></th><th></th></tr></thead>
+  $("#tlist").innerHTML = `${list.length ? `<div class="tw" id="ttw"><table class="tlist"><thead><tr><th>${t("cTarget")}</th><th>${t("tAddress")}</th>
+      <th class="hide-s">${t("tProbe")}</th><th class="hide-s">${t("tProbedBy")}</th><th class="hide-s">${t("tLimits")}</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>` : empty(d.targets.length ? t("noMatchT") : t("noTargetsT"), d.editable && !d.targets.length ? t("tFirst") : "")}`;
 }
 function targetForm(d) {
@@ -1041,29 +1047,30 @@ function formTarget() {
     loss_warn: num("loss_warn"), loss_crit: num("loss_crit"), latency_warn: num("latency_warn") };
 }
 async function saveTarget(op) {
-  const body = op === "delete" ? { op, id: TG.edit.id } : { op, ...formTarget() };
+  if (TG.busy) return;
+  const edit = TG.edit, body = op === "delete" ? { op, id: edit.id } : { op, ...formTarget() };
   if (op === "save" && Object.entries(body).some(([k, v]) => typeof v === "number" && Number.isNaN(v))) {
     const k = Object.keys(body).find(k => Number.isNaN(body[k]));
     return showFieldError(k, t("tNumber"));
   }
-  TG.busy = true;
+  TG.busy = true; const sb = $("#tform [type=submit]"); if (sb) sb.disabled = true;
   try {
     const d = await postJSON("/api/targets", body);
-    TG.data = d; TG.saved = op === "delete" ? t("tRemoved", TG.edit.name) : t("tSaved", body.name);
-    const gone = op === "delete" && TG.edit.id === S.id;
+    TG.data = d; TG.saved = op === "delete" ? t("tRemoved", edit.name) : t("tSaved", body.name);
+    const gone = op === "delete" && edit.id === S.id;
     closeEditor();
     if (gone) toOverview();
     else { await loadBoard(); if (S.id) loadDetail(); }
   } catch (e) {
     if (e.message !== "sign in") showFieldError(e.field, e.message);
-  } finally { TG.busy = false; }
+  } finally { TG.busy = false; const again = $("#tform [type=submit]"); if (again) again.disabled = false; }
 }
 function showFieldError(field, msg) {
   document.querySelectorAll("#tform .ferr").forEach(el => { el.textContent = ""; });
   document.querySelectorAll("#tform [aria-invalid]").forEach(el => el.removeAttribute("aria-invalid"));
   const slot = field && $(`#tform .ferr[data-for="${field}"]`);
   if (slot) { slot.textContent = msg; $(`#tform [name="${field}"]`)?.setAttribute("aria-invalid", "true"); $(`#tform [name="${field}"]`)?.focus(); }
-  else $("#tformErr").textContent = msg;
+  else { const el = $("#tformErr"); if (el) el.textContent = msg; }     // the form may be gone by now
 }
 
 // ---------- sites: where each vantage point is ----------
@@ -1117,8 +1124,9 @@ function siteForm(s) {
   </form>`;
 }
 async function saveSite() {
+  if (SI.busy) return;
   const f = $("#sform"), val = n => f.elements[n].value.trim(), name = SI.edit;
-  SI.busy = true;
+  SI.busy = true; const sb = f.querySelector("[type=submit]"); if (sb) sb.disabled = true;
   try {
     SI.data = await postJSON("/api/sites", { name, place: val("place"), country: val("country"), provider: val("provider"), note: val("note") });
     SI.edit = null; SI.saved = t("sSaved", name);
@@ -1128,8 +1136,8 @@ async function saveSite() {
     document.querySelectorAll("#sform .ferr").forEach(el => { el.textContent = ""; });
     const slot = e.field && $(`#sform .ferr[data-for="${e.field}"]`);
     if (slot) { slot.textContent = e.message; f.elements[e.field].setAttribute("aria-invalid", "true"); f.elements[e.field].focus(); }
-    else $("#sformErr").textContent = e.message;
-  } finally { SI.busy = false; }
+    else { const el = $("#sformErr"); if (el) el.textContent = e.message; }
+  } finally { SI.busy = false; const again = $("#sform [type=submit]"); if (again) again.disabled = false; }
 }
 
 // ---------- filtering ----------
@@ -1169,6 +1177,8 @@ function renderDash() {
   }
   if (!S.b.targets.length) { v.dataset.page = "empty"; v.innerHTML = head(t("overview")) + empty(t("noTargetsT"), `${t("noTargetsB")} <a href="#/targets">${t("tOpen")}</a>`); return; }
   const keepTop = $("#hmScroll")?.scrollTop || 0, keepTw = $("#tw")?.scrollTop || 0;   // a refresh keeps the place
+  const fz = document.activeElement, keepFocus = $("#view")?.contains(fz) ? (fz.id ? `#${fz.id}`
+    : fz.matches("a.nm") && fz.closest("[data-open]") ? `[data-open="${CSS.escape(fz.closest("[data-open]").dataset.open)}"] a.nm` : "") : "";
   v.dataset.page = "dash";
   const b = S.b, sc = scoped(), list = shownList();
   S.hm = null;
@@ -1191,6 +1201,7 @@ function renderDash() {
   if (S.view === "heat" && list.length) { buildHeat(list); sizeHeat(); $("#hmScroll").scrollTop = keepTop; drawHeat(); }
   if (S.view === "cards") watchCards();
   if ($("#tw")) { $("#tw").scrollTop = keepTw; watchTable(); }
+  if (keepFocus) $(keepFocus)?.focus({ preventScroll: true });
 }
 
 function kpis(sc) {
@@ -1210,15 +1221,18 @@ function kpis(sc) {
        <div class="s">${t("routesS", moved.length)}</div></button>`;
 }
 // the screen's one finding, from the data in view
+// the clusters that show for the targets in view: the biggest first; a cluster of one target is no cluster
+const clustersIn = ids => S.b.clusters.map(c => ({ ...c, targets: c.targets.filter(id => ids.has(id)) }))
+  .filter(c => c.targets.length > 1).sort((a, z) => z.targets.length - a.targets.length);
 function finding(sc) {
   const b = S.b, ids = new Set(sc.map(x => x.id)), c = counts(sc), bad = c.down + c.crit + c.warn;
   if (sc.length && c.stale === sc.length) return t("fStale", dur(3 * b.step));
   if (!bad) return t("fClear", sc.length, b.sources.length > 1 ? (S.src === ALL ? t("allSitesS") : esc(S.src)) : "");
   const out = [t("fBad", bad, sc.length)];
-  const k = b.clusters.map(x => ({ ...x, n: x.targets.filter(id => ids.has(id)).length })).filter(x => x.n > 1).sort((a, z) => z.n - a.n)[0];
+  const k = clustersIn(ids)[0];
   if (b.local && bad > 1) out.push(t("fLocal", esc(b.local)));
-  else if (k) out.push(t("fCluster", k.n, `<span class="mono">${esc(hopIp(k.hop))}</span>${k.hop.as_name ? ` (${esc(asName(k.hop.as_name))})` : ""}`, k.hop.why === "loss"),
-    `<button class="link" data-ids="${esc(k.targets.filter(id => ids.has(id)).join(","))}">${t("filterThem")}</button>`);
+  else if (k) out.push(t("fCluster", k.targets.length, `<span class="mono">${esc(hopIp(k.hop))}</span>${k.hop.as_name ? ` (${esc(asName(k.hop.as_name))})` : ""}`, k.hop.why === "loss"),
+    `<button class="link" data-ids="${esc(k.targets.join(","))}">${t("filterThem")}</button>`);
   return out.join(" ");
 }
 const hopWhere = h => t("hopW", h.ttl, `<span class="mono">${esc(hopIp(h))}</span>`, h.as_name ? esc(asName(h.as_name)) : "");
@@ -1435,7 +1449,7 @@ function rowHtml(x, cols) {
   const seen = x.by_source ? `<td><span class="dots">${Object.entries(x.by_source).map(([s, st]) => `<span title="${esc(s)}: ${t(st)}">${icon(st)}${esc(s)}</span>`).join("")}</span></td>` : (S.b.sources.length > 1 ? "<td></td>" : "");
   return `<tr data-open="${esc(x.id)}">
     <td><span class="st ${x.status === "ok" ? "quiet" : ""}">${icon(x.status)}${t(x.status)}</span></td>
-    <td><span class="nm">${esc(x.name)}</span><span class="sub">${hostOf(x)}</span></td>
+    <td><a class="nm" href="#/t/${encodeURIComponent(x.id)}">${esc(x.name)}</a><span class="sub">${hostOf(x)}</span></td>
     ${S.grouped ? "" : `<td class="muted">${esc(x.group)}</td>`}
     <td class="num mono">${msU(x.median)}${delta}</td><td class="num mono hide-s">${msU(x.jitter)}</td>
     <td class="num mono" style="${x.loss > 0 ? "font-weight:700" : ""}">${pct(x.loss)}</td>
@@ -1451,9 +1465,9 @@ function tableHtml(list) {
   const n = Math.max(TCHUNK, S.tshown);
   const body = TROWS.slice(0, n).map(trow).join("") + (n < TROWS.length ? `<tr id="tmore"><td colspan="${span}" class="dim">${t("loading")}</td></tr>` : "");
   return `<div class="tw" id="tw" style="max-height:${Math.max(420, innerHeight - 200)}px;overflow:auto"><table><thead><tr>
-    ${sortBtn("sev", "status")}${sortBtn("name", "cTarget")}${S.grouped ? "" : `<th><button>${t("cGroup")}</button></th>`}
+    ${sortBtn("sev", "status")}${sortBtn("name", "cTarget")}${S.grouped ? "" : `<th>${t("cGroup")}</th>`}
     ${sortBtn("lat", "cMedian", "num")}${sortBtn("jit", "cJitter", "num hide-s")}${sortBtn("loss", "cLoss", "num")}
-    <th class="hide-s"><button>${t("cStrip")}</button></th>${sortBtn("rc", "cRoutes", "hide-s")}${multi ? `<th><button>${t("cSeen")}</button></th>` : ""}
+    <th class="hide-s">${t("cStrip")}</th>${sortBtn("rc", "cRoutes", "hide-s")}${multi ? `<th>${t("cSeen")}</th>` : ""}
     ${S.b.editable ? "<th></th>" : ""}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 function trow(r) {
@@ -1483,7 +1497,7 @@ function cardsHtml(list) {
   return `<div class="cards">${shown.map(x => {
     const d = x.median != null && x.baseline ? x.median - x.baseline : 0, up = d >= Math.max(2, (x.baseline || 0) * .2);
     return `<article class="card ${x.status !== "ok" ? "bad" : ""}" style="--c:var(--${x.status})" data-open="${esc(x.id)}" data-card="${esc(x.id)}">
-      <div class="top">${icon(x.status)}<span class="nm">${esc(x.name)}</span>${x.route_changes ? `<span class="vendor" title="${t("routes")}">${SWAP}${x.route_changes}</span>` : ""}</div>
+      <div class="top">${icon(x.status)}<a class="nm" href="#/t/${encodeURIComponent(x.id)}">${esc(x.name)}</a>${x.route_changes ? `<span class="vendor" title="${t("routes")}">${SWAP}${x.route_changes}</span>` : ""}</div>
       <div class="grp">${esc(x.group)}</div>
       <div class="cmain"><div class="big ${up ? "hot" : ""}">${x.median == null ? `<span class="nv">${t(x.status === "stale" ? "noData" : "noReply")}</span>` : `${ms(x.median)}<small>ms</small>`}</div>
         <dl><div><dt>${t("cLoss")}</dt><dd>${pct(x.loss)}</dd></div><div><dt>${t("cJitter")}</dt><dd>${msU(x.jitter)}</dd></div><div><dt>${t("usualK")}</dt><dd>${msU(x.baseline)}</dd></div></dl></div>
@@ -1547,7 +1561,9 @@ function problemsHtml(sc) {
   const probs = b.problems.filter(p => ids.has(p.id)).sort((a, c) => SEV[c.status] - SEV[a.status] || (a.since || 0) - (c.since || 0));
   const banners = [];
   if (b.local && probs.length > 1) banners.push(`<div class="alert" style="--c:var(--warn)">${icon("warn")}<div><b>${t("localT", esc(b.local))}</b>${t("localS")}</div></div>`);
-  for (const c of b.clusters.filter(c => c.targets.filter(id => ids.has(id)).length > 1).sort((a, z) => z.targets.length - a.targets.length).slice(1, 3)) {
+  const c = counts(sc), bad = c.down + c.crit + c.warn;
+  const lede = b.local && bad > 1 ? 0 : 1;      // the lede names the first cluster, unless it names the local site instead
+  for (const c of clustersIn(ids).slice(lede, lede + 2)) {
     const h = c.hop, where = `${hopIp(h)}${h.asn ? ` · ${h.asn}${h.as_name ? " " + asName(h.as_name) : ""}` : ""}`;
     banners.push(`<div class="alert" style="--c:var(--crit)">${icon("crit")}<div><b>${t("cluster", c.targets.length, esc(where))}</b>${t("clusterS")}
       <br><button data-ids="${esc(c.targets.join(","))}">${t("filterThem")}</button></div></div>`);
@@ -1591,7 +1607,8 @@ function timelineHtml(sc) {
     if (!txt) continue;
     const d = fDay.format(new Date(e.ts * 1000));
     if (d !== day) { body += `<h4>${esc(d)}</h4>`; day = d; }
-    body += `<button class="ev" ${e.target ? `data-open="${esc(e.target)}" data-at="${e.ts}"` : ""}><span class="tm">${at(e.ts, fT)}</span>${txt}</button>`;
+    body += e.target ? `<button class="ev" data-open="${esc(e.target)}" data-at="${e.ts}"><span class="tm">${at(e.ts, fT)}</span>${txt}</button>`
+      : `<div class="ev"><span class="tm">${at(e.ts, fT)}</span>${txt}</div>`;
   }
   return `<div class="ph"><h2>${t("timeline")}</h2><span class="grow"></span>
       <span class="seg" role="group">${[["all", "tAll"], ["status", "tStatus"], ["route", "tRoutes"]].map(([k, l]) => `<button data-tl="${k}" aria-pressed="${S.tl === k}">${t(l)}</button>`).join("")}</span></div>
@@ -1813,7 +1830,9 @@ function drawChart() {
     if (hp[1] != null) { g.beginPath(); g.arc(x, Y(hp[1]), 4, 0, 7); g.fillStyle = C["--accent"]; g.fill(); g.lineWidth = 2; g.strokeStyle = C["--bg"]; g.stroke(); }
   }
   S.geo = { x0, x1, X, bw, W };
-  cv.setAttribute("aria-label", t("chartLbl", d.target.name, msU(Math.min(...meds)), msU(Math.max(...meds)), t("changes", d.segments.filter(s => s.change).length)));
+  const own = pts.map(p => p[1]).filter(v => v != null);
+  cv.setAttribute("aria-label", own.length ? t("chartLbl", d.target.name, msU(Math.min(...own)), msU(Math.max(...own)), t("changes", d.segments.filter(s => s.change).length))
+    : `${d.target.name}: ${t("noReply")}`);
 }
 function nearest(x) {
   const pts = S.det.points, gm = S.geo;
@@ -1917,9 +1936,9 @@ function traceBlock(tr, main) {
       <div><span class="cap">${t("before")}</span>${prev ? `${rb(prev.label, prev.route)}<span class="mono">${at(prev.ts)}</span>` : '<span class="dim">—</span>'}</div>
       <div class="tsum">${sum}</div></div>
     ${stuck ? `<p class="note bad">${icon("down")} ${stuck}</p>` : ""}${tr.fallback ? `<p class="note">${t("fallback")}</p>` : ""}
-    <div class="tw"><table class="hops${named ? " named" : ""}"><thead><tr><th class="num"><button>#</button></th><th class="rm" aria-hidden="true"></th>${differs ? `<th class="hide-s"><button>${t("before")}</button></th>` : ""}<th><button>${t("now")}</button></th>
-      <th class="num"><button>${t("cLoss")}</button></th><th class="num"><button>${t("cAvg")}</button></th>
-      ${prev ? `<th class="num hide-s"><button>${t("cDelta")}</button></th>` : ""}</tr></thead><tbody>${body}</tbody></table></div>`;
+    <div class="tw"><table class="hops${named ? " named" : ""}"><thead><tr><th class="num">#</th><th class="rm" aria-hidden="true"></th>${differs ? `<th class="hide-s">${t("before")}</th>` : ""}<th>${t("now")}</th>
+      <th class="num">${t("cLoss")}</th><th class="num">${t("cAvg")}</th>
+      ${prev ? `<th class="num hide-s">${t("cDelta")}</th>` : ""}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 // One cell per hop: the current route's line and, when it differs, the previous route's line beside it. Where
 // both pass through the same router they run as one; where they part they run side by side; a station marks
@@ -1983,8 +2002,8 @@ function renderRaw() {
   const rows = [...d.points].reverse().map(p => { const s = p[4], seg = segAt(p[0]);
     return `<tr><td class="mono">${at(p[0])}</td><td class="num mono">${msU(p[1])}</td><td class="num mono">${s.length ? msU(s[0]) : "—"}</td><td class="num mono">${s.length ? msU(s[s.length - 1]) : "—"}</td>
       <td class="num mono">${pct(p[2])}</td><td class="num mono">${msU(p[3])}</td><td>${seg ? esc(seg.label) : "—"}</td></tr>`; }).join("");
-  $("#raw").innerHTML = `<div class="tw"><table><thead><tr><th><button>${t("cTime")}</button></th><th class="num"><button>${t("cMedian")}</button></th><th class="num"><button>${t("cMin")}</button></th>
-    <th class="num"><button>${t("cMax")}</button></th><th class="num"><button>${t("cLoss")}</button></th><th class="num"><button>${t("cJitter")}</button></th><th><button>${t("route")}</button></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  $("#raw").innerHTML = `<div class="tw"><table><thead><tr><th>${t("cTime")}</th><th class="num">${t("cMedian")}</th><th class="num">${t("cMin")}</th>
+    <th class="num">${t("cMax")}</th><th class="num">${t("cLoss")}</th><th class="num">${t("cJitter")}</th><th>${t("route")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 // ---------- events ----------
@@ -1994,6 +2013,7 @@ document.addEventListener("click", e => {
   const b = e.target.closest("[data-tedit],[data-sedit],[data-copy],[data-tog],[data-act],[data-src],[data-brange],[data-drange],[data-view],[data-mode],[data-tl],[data-vs],[data-fst],[data-fp],[data-frc],[data-st],[data-rc],[data-g],[data-sortk],[data-ids],[data-here],[data-open]");
   if (!b) { if (document.body.classList.contains("drawer") && !e.target.closest(".side")) document.body.classList.remove("drawer"); return; }
   const ds = b.dataset;
+  if (e.target.closest("a[href]") && (e.ctrlKey || e.metaKey || e.shiftKey)) return;    // a modified click on a name: the browser opens it its own way
   if (ds.tog != null) { S.open.has(ds.tog) ? S.open.delete(ds.tog) : S.open.add(ds.tog); store.set("treeOpen", JSON.stringify([...S.open])); renderSide(); return; }
   if (ds.act === "drawer") { $("#menuBtn").setAttribute("aria-expanded", document.body.classList.toggle("drawer")); return; }
   if (ds.act === "theme") { const v = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = v; store.set("theme", v); CSSV = {}; themeBtn(); S.id ? (drawChart(), renderHops()) : renderDash(); return; }
@@ -2036,7 +2056,7 @@ document.addEventListener("click", e => {
   if (ds.ids) { setFilters(f => { f.ids = new Set(ds.ids.split(",")); f.g = ""; f.st.clear(); }); return; }
   if (ds.g != null) { e.preventDefault(); if (ds.g) S.open.add(ds.g); setFilters(f => { f.g = ds.g; f.ids.clear(); }); document.body.classList.remove("drawer"); return; }
   if (ds.here) { pickMoment(+ds.at); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
-  if (ds.open) { openTarget(ds.open, ds.at ? +ds.at : null); return; }
+  if (ds.open) { e.preventDefault(); openTarget(ds.open, ds.at ? +ds.at : null); return; }
 });
 document.addEventListener("submit", e => {
   if (e.target.id === "tform") { e.preventDefault(); saveTarget("save"); }
@@ -2110,7 +2130,7 @@ $("#tdlg").addEventListener("close", () => { TG.edit = null; });
 $("#tdlg").addEventListener("click", e => { if (e.target.id === "tdlg") closeEditor(); });   // the backdrop
 $("#udlg").addEventListener("click", e => { if (e.target.id === "udlg") $("#udlg").close(); });
 document.addEventListener("keydown", e => {
-  if ($("#tdlg").open) return;
+  if ($("dialog[open]")) return;       // any open dialog has the keys: its own Escape closes it
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
   if (e.key === "/" && !typing) { e.preventDefault(); $("#q").focus(); }
   else if (e.key === "Escape" && typing) $("#q").blur();
@@ -2140,7 +2160,7 @@ $("#banner button").textContent = t("retry");
 $("#lang").textContent = t("langBtn");
 $("#menuBtn").textContent = t("menu");
 $("#lang").title = t("langTitle");
-$("#out").textContent = t("signOut");
+$("#out button").textContent = t("signOut");
 themeBtn();
 route();
 refresh();

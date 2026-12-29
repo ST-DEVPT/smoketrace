@@ -9,6 +9,7 @@ the history stay), filter without losing a half-filled form, remove.
 
 Each navigation check slows one kind of answer on purpose (a week-long board, a target's range, a traceroute) and then
 does what a person does next, so a late answer has the chance to paint over the newer one."""
+import json
 import os
 import sys
 
@@ -456,6 +457,108 @@ with sync_playwright() as p:
     b.close()
 
 
+# ---------- keys, labels and forms (4): a saved value that breaks nothing, real links, focus kept, clusters, Escape, plain headers ----------
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    errors = []
+    base = "localStorage.setItem('lang','en');localStorage.setItem('theme','dark');localStorage.setItem('src','all');localStorage.setItem('view','heat')"
+
+    # a saved group list that is not a list of names: the page still opens
+    for bad in ("5", "{}", '"x"', '[1, null, "Internet"]'):
+        ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.add_init_script(base)
+        pg.goto(URL + "/#/")
+        pg.evaluate(f"localStorage.setItem('treeOpen', {json.dumps(bad)})")
+        pg.reload()
+        try:
+            pg.wait_for_function("S.b && document.querySelector('#tree .node')", timeout=8000)
+            ok = True
+        except Exception:
+            ok = False
+        check(f"a saved group list of {bad} does not stop the page", ok and not errors, errors[-1:] if errors else "")
+        ctx.close()
+
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + base)
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+
+    # the chart's label with no reply: names the target, never Infinity
+    pg.evaluate("localStorage.setItem('src', 'local')")
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#chart')")
+    pg.evaluate("S.det.points = S.det.points.map(p => [p[0], null, 100, null, []]); drawChart();")
+    lbl = pg.get_attribute("#chart", "aria-label")
+    check("a target with no reply is labelled as such, not as Infinity", "Infinity" not in lbl and "No reply" in lbl, lbl)
+    pg.evaluate("localStorage.setItem('src', 'all')")
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+
+    # Escape with a dialog open closes the dialog and leaves the page where it is
+    pg.goto(URL + "/#/t/internet-quad9")
+    pg.wait_for_function("S.det && S.id === 'internet-quad9'")
+    pg.evaluate("const d = $('#udlg'); d.innerHTML = '<p>Update</p>'; d.showModal();")
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(200)
+    r = pg.evaluate("[$('#udlg').open, S.id, location.hash]")
+    check("Escape closes an open dialog and stays on the target", r == [False, "internet-quad9", "#/t/internet-quad9"], r)
+
+    # clusters: the lede names the biggest, the rail the rest; with a local site named the rail starts from the biggest
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    rail = "[...document.querySelectorAll('.rail .alert')].filter(a => a.innerText.includes('point at the same hop')).map(a => a.innerText)"
+    check("clusters: the lede's cluster is not repeated in the rail", not any("100.70.42.1" in x for x in pg.evaluate(rail)) and any("198.51.100.1" in x for x in pg.evaluate(rail)), pg.evaluate(rail))
+    pg.evaluate("S.b = {...S.b, local: 'porto'}; renderDash();")
+    r = pg.evaluate(rail)
+    check("clusters: with a local site named, the rail shows both clusters", len(r) == 2 and any("100.70.42.1" in x for x in r), r)
+    pg.evaluate("S.b = {...S.b, local: null}; renderDash();")
+
+    # the keyboard: a name is a link, Enter opens the target, from the table and from the cards
+    pg.click("[data-view=table]")
+    pg.wait_for_selector("#tw tbody a.nm")
+    pg.focus("#tw tbody tr[data-open] a.nm")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("S.id && S.det")
+    check("table: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    pg.click("[data-view=cards]")
+    pg.wait_for_selector("[data-card] a.nm")
+    pg.focus("[data-card] a.nm")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("S.id && S.det")
+    check("cards: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+
+    # a refresh keeps the focus on the same name
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    pg.click("[data-view=table]")
+    pg.wait_for_selector("#tw tbody a.nm")
+    pg.focus("#tw tbody tr[data-open] a.nm")
+    before = pg.evaluate("document.activeElement.closest('[data-open]').dataset.open")
+    pg.evaluate("refresh()")
+    pg.wait_for_timeout(800)
+    after = pg.evaluate("document.activeElement.closest('[data-open]') && document.activeElement.closest('[data-open]').dataset.open")
+    check("a 60 s refresh keeps the focus on the same name", before and before == after, [before, after])
+
+    # headers: a column that does not sort is not a button
+    pg.click("[data-view=table]")
+    pg.wait_for_selector("#tw thead")
+    check("table: only the sortable headers are buttons", pg.evaluate("document.querySelectorAll('#tw thead th button:not([data-sortk])').length") == 0)
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    pg.wait_for_function("S.det && S.trace && S.trace.cur")
+    pg.evaluate("document.querySelector('#rawd').open = true")
+    pg.wait_for_timeout(200)
+    check("target: the hop and raw table headers are plain", pg.evaluate("document.querySelectorAll('table.hops thead button, #raw thead button').length") == 0)
+    check("no page errors", not errors, errors)
+    ctx.close()
+    b.close()
+
+
 # ---------- the targets page: its own server on a temporary targets.ini, with a password ----------
 import argparse  # noqa: E402
 import json  # noqa: E402
@@ -570,6 +673,24 @@ with sync_playwright() as p:
     pg.wait_for_function("document.querySelector('#view').dataset.page === 'dash'", timeout=3000)
     check("a group picked on the targets page opens", pg.evaluate("location.hash") == "#/?g=Internet"
           and pg.text_content("#view h1") == "Internet")
+
+    # the sign-out is a form that POSTs; no link in the page still does a GET
+    pg.goto(EDIT_URL + "/#/")
+    pg.wait_for_function("S.b && S.b.auth")
+    r = pg.evaluate("[document.querySelector('#out').tagName, document.querySelector('#out').method, document.querySelector('#out').getAttribute('action'), document.querySelector('#out button').textContent, document.querySelector('a[href=\"/logout\"]') === null]")
+    check("sign out is a POST form, and no link still does a GET", r == ["FORM", "post", "/logout", "Sign out", True], r)
+
+    # a double press of Save sends one request
+    posts = []
+    pg.on("request", lambda rq: posts.append(rq.url) if rq.method == "POST" and rq.url.endswith("/api/targets") else None)
+    pg.click("[data-act=tadd]")
+    pg.fill("#tform [name=group]", "Internet")
+    pg.fill("#tform [name=name]", "Twice")
+    pg.fill("#tform [name=address]", "9.9.9.10")
+    pg.evaluate("(() => { const f = document.querySelector('#tform'); f.requestSubmit(); f.requestSubmit(); })()")
+    pg.wait_for_function("!TG.busy && TG.data.targets.some(x => x.name === 'Twice')")
+    pg.wait_for_timeout(300)
+    check("a double press of Save sends one request", len(posts) == 1, len(posts))
     check("no page errors", not errors, errors)
     b.close()
 srv.shutdown()
