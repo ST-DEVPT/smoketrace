@@ -1468,19 +1468,32 @@ def init_db(path, source):
             db.execute("INSERT OR IGNORE INTO rounds SELECT DISTINCT source, ts FROM ping")
 
 
-def fill_paths(path, pairs):
-    """Traces stored before 0.6 have no row in `path`: add them, a (source, target) at a time, in the background."""
+def fill_paths(path):
+    """Traces stored before 0.6 have no row in `path`: add them, for every stored (source, target), once. The meta
+    row says it was done; copy_db clears it, since the rows it brings may have no route either."""
+    with db_open(path) as db:
+        if db.execute("SELECT 1 FROM meta WHERE k='path_backfill_v1'").fetchone():
+            return
+        pairs = stored_pairs(db, "trace")
     n = 0
     for src, tid in pairs:
-        with db_open(path) as db:
-            first = db.execute("SELECT MIN(ts) FROM path WHERE source=? AND target=?", (src, tid)).fetchone()[0]
-            rows = db.execute("SELECT ts, hops FROM trace WHERE source=? AND target=? AND ts<?",
-                              (src, tid, 2 ** 62 if first is None else first)).fetchall()
-            db.executemany("INSERT OR IGNORE INTO path VALUES (?,?,?,?)",
-                           [(src, tid, ts, path_key(json.loads(h))) for ts, h in rows])
-        n += len(rows)
+        def write(src=src, tid=tid):
+            with db_open(path, write=True) as db:
+                first = db.execute("SELECT MIN(ts) FROM path WHERE source=? AND target=?", (src, tid)).fetchone()[0]
+                rows = db.execute("SELECT ts, hops FROM trace WHERE source=? AND target=? AND ts<?",
+                                  (src, tid, 2 ** 62 if first is None else first)).fetchall()
+                db.executemany("INSERT OR IGNORE INTO path VALUES (?,?,?,?)",
+                               [(src, tid, ts, path_key(json.loads(h))) for ts, h in rows])
+            return len(rows)
+        n += with_retry(write)
+    with_retry(lambda: _mark_paths_filled(path))
     if n:
         log(f"{n} older traces indexed by route")
+
+
+def _mark_paths_filled(path):
+    with db_open(path, write=True) as db:
+        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('path_backfill_v1', '1')")
 
 
 def note_site(path, name, ip):
@@ -1563,10 +1576,16 @@ def store(path, rp, rt, now):
             db.executemany("INSERT OR IGNORE INTO asn (asn, ts) VALUES (?, ?)", [(a, 0) for a in asns])
             db.executemany("INSERT OR IGNORE INTO ptr (ip, ts) VALUES (?, ?)", [(ip, 0) for ip in ips])
             db.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", sorted({(r[0], r[2]) for r in rp}))
-    with_retry(write)           # deadlocks, lock timeouts and busy files: the rows are idempotent, so try again
+    me = threading.get_ident()
+    STORING.add(me)             # a clean stop waits for this write, not for the probes
+    try:
+        with_retry(write)       # deadlocks, lock timeouts and busy files: the rows are idempotent, so try again
+    finally:
+        STORING.discard(me)
 
 
-STOP = threading.Event()        # set on SIGTERM or SIGINT: the loops end, and the process exits (see serve_until_stopped)
+STOP = threading.Event()        # set on SIGTERM or SIGINT: the loops end, and the process exits (see run_main)
+STORING = set()                 # the threads in the middle of a store
 
 
 def stored_pairs(db, table):
@@ -1644,15 +1663,60 @@ def prune_daily(path):
 
 
 def every_round(fn):
-    while True:
+    """fn(ts) once per step, ts the start of the step; ends with STOP. A clock that went back does not repeat a
+    round: the loop waits until the clock is past the last one. No sleep is longer than a step."""
+    last = None
+    while not STOP.is_set():
         ts = int(time.time()) // STEP * STEP
+        if last is not None and ts <= last:
+            STOP.wait(min(STEP, max(1.0, last + STEP - time.time())))
+            continue
+        last, started = ts, time.monotonic()
         try:
             fn(ts)
         except Exception as e:
             log(f"round {ts} failed: {e}")
-        if time.time() - ts > STEP:
-            log(f"round {ts} took {time.time() - ts:.0f} s, longer than the {STEP} s step")
-        time.sleep(max(1.0, ts + STEP - time.time()))
+        took = time.monotonic() - started
+        if took > STEP:
+            log(f"round {ts} took {took:.0f} s, longer than the {STEP} s step")
+        STOP.wait(min(STEP, max(1.0, ts + STEP - time.time())))
+
+
+def checkpoint(path):
+    """SQLite: fold the write-ahead log into the file, so the file alone holds the history after a stop."""
+    if db_kind(path) == "sqlite":
+        with db_open(path) as db:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def run_main(work, server=None, path=None):
+    """Run the main thread's loop (serve_forever, or an agent's rounds) until SIGTERM or Ctrl-C. Then the loops see
+    STOP, a store in progress gets 5 s, the database is checkpointed, and the process exits at once: sys.exit would
+    wait for every traceroute still queued. Returns when work ends by itself (nothing to clean up then)."""
+    if threading.current_thread() is not threading.main_thread():
+        return work()
+    previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))    # raised in this thread, out of the loop
+    try:
+        work()
+    except (SystemExit, KeyboardInterrupt):
+        pass
+    else:
+        signal.signal(signal.SIGTERM, previous)
+        return
+    STOP.set()
+    if server:
+        server.server_close()
+    end = time.time() + 5
+    while STORING and time.time() < end:
+        time.sleep(.05)
+    if path:
+        try:
+            checkpoint(path)
+        except Exception as e:
+            log(f"checkpoint: {e}")
+    log("stopped")
+    sys.stdout.flush()
+    os._exit(0)
 
 
 def collector(path, source, targets_fn, ping_fn, trace_fn, before=lambda: None, after=lambda ts: None):
@@ -1736,7 +1800,7 @@ def run_agent(server, token, ping_fn, trace_fn):
             backlog.popleft()
 
     log(f"smoketrace agent: pushing to {server}")
-    every_round(one)
+    run_main(lambda: every_round(one))
 
 
 def run_listener(listen, token, ping_fn, trace_fn):
@@ -1790,7 +1854,8 @@ def run_listener(listen, token, ping_fn, trace_fn):
 
     threading.Thread(target=every_round, args=(one,), daemon=True).start()
     log(f"smoketrace agent: waiting for the server on {listen}")
-    ThreadingHTTPServer((host or "0.0.0.0", int(port)), Pull).serve_forever()
+    server = ThreadingHTTPServer((host or "0.0.0.0", int(port)), Pull)
+    run_main(server.serve_forever, server)
 
 
 PULL_ACK = {}
@@ -3200,8 +3265,7 @@ def main():
             threading.Thread(target=ptr_namer, args=(db,), daemon=True).start()
         if UPDATE_CHECK:
             threading.Thread(target=release_checker, args=(db,), daemon=True).start()
-        threading.Thread(target=fill_paths, args=(db, [(s, t["id"]) for s in Handler.sources for t in Handler.targets]),
-                         daemon=True).start()
+        threading.Thread(target=fill_paths, args=(db,), daemon=True).start()
         threading.Thread(target=prune_daily, args=(db,), daemon=True).start()
         Handler.db = db
     refresh_board(ALL if len(Handler.sources) > 1 else Handler.sources[0], 86400)     # what the page opens on
@@ -3211,7 +3275,8 @@ def main():
     timing = f"pings every {STEP} s" + (f", traces every {trace_rounds() * STEP} s" if trace_rounds() > 1 else "")
     log(f"smoketrace {VERSION}: {len(Handler.targets)} targets, sources {', '.join(Handler.sources)}, {timing}"
         f"{', ' + ', '.join(extras) if extras else ''}, http://{a.bind}:{a.port}")
-    ThreadingHTTPServer((a.bind, a.port), Handler).serve_forever()
+    server = ThreadingHTTPServer((a.bind, a.port), Handler)
+    run_main(server.serve_forever, server, db)
 
 
 if __name__ == "__main__":

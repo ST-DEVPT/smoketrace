@@ -550,8 +550,10 @@ def test_upgrade_from_0_5_indexes_routes_and_rounds():
             c.execute("INSERT INTO trace VALUES ('local', 't', 300, ?)", (json.dumps([hop(1, "a"), hop(2, None, 100), hop(3, "c")]),))
         st.init_db(db, "local")
         st.store(db, *st.round_rows("local", 600, {"t": [10.0]}, {"t": [hop(1, "a"), hop(2, "b"), hop(3, "c")]}), 600)
-        st.fill_paths(db, [("local", "t"), ("local", "gone")])
-        st.fill_paths(db, [("local", "t")])          # nothing left to do
+        st.fill_paths(db)
+        st.fill_paths(db)                            # done once: the marker says so
+        with st.db_open(db) as c:
+            assert c.execute("SELECT v FROM meta WHERE k='path_backfill_v1'").fetchone()[0] == "1"
         with st.db_open(db) as c:
             assert st.load_paths(c, "local", "t") == [(300, "a,,c"), (600, "a,b,c")]
             assert st.last_rounds(c) == {"local": 600}
@@ -1645,6 +1647,100 @@ def test_store_writes_only_placeholder_values():
     assert len(values) >= 6
     for v in values:
         assert re.fullmatch(r"\((\?,?\s*)+\)", v.strip()), v
+
+
+def test_every_round_never_repeats_a_round_and_stops():
+    """The clock steps back once: no round runs twice, no sleep is longer than a step, and STOP ends the loop."""
+    import types
+    clock, ran = {"now": 1000.0}, []
+
+    class Stop:
+        calls = 0
+
+        def is_set(self):
+            return len(ran) >= 3
+
+        def wait(self, secs):
+            self.calls += 1
+            assert secs <= st.STEP
+            clock["now"] += secs
+            if self.calls == 1:
+                clock["now"] -= 700                   # the clock went back
+    saved = st.STOP, st.time
+    st.STOP, st.time = Stop(), types.SimpleNamespace(time=lambda: clock["now"], monotonic=time.monotonic)
+    try:
+        st.every_round(ran.append)
+    finally:
+        st.STOP, st.time = saved
+    assert ran == [900, 1200, 1500]
+
+
+def test_sigterm_stops_the_demo_cleanly():
+    """SIGTERM: exit code 0 within seconds, and the database is whole (POSIX: on Windows there is no SIGTERM to send)."""
+    import signal
+    import sqlite3
+    if os.name == "nt":
+        return
+    with tempfile.TemporaryDirectory() as d:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        proc = subprocess.Popen([sys.executable, str(Path(st.__file__)), "--demo", "--bind", "127.0.0.1",
+                                 "--port", str(port), "--db", str(Path(d, "stop.db"))],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            end = time.time() + 60
+            while True:
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/livez", timeout=1).read()
+                    break
+                except OSError:
+                    assert time.time() < end and proc.poll() is None, "the demo did not start"
+                    time.sleep(0.2)
+            proc.send_signal(signal.SIGTERM)
+            assert proc.wait(timeout=8) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        with sqlite3.connect(Path(d, "stop.db").with_name("demo.db")) as c:
+            assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_many_agents_push_at_once():
+    """Eight agents push 3 rounds of 40 targets at the same moment, with the daily prune running beside them."""
+    with tempfile.TemporaryDirectory() as d:
+        names = [f"site{i}" for i in range(8)]
+        db, srv, url = server_with(d, sources=["local", *names], targets=[target(f"t{i}") for i in range(40)],
+                                   agents={n: {"token": f"{n}-{TOKEN}", "url": None} for n in names})
+        now, go, errors = int(time.time()) // st.STEP * st.STEP, threading.Barrier(len(names)), []
+        hops = [{"ttl": k, "ip": f"10.0.0.{k}", "asn": "AS64500", "loss": 0, "avg": 1.0} for k in range(1, 9)]
+
+        def push(n):
+            go.wait()
+            try:
+                for r in range(3):
+                    call(url + "/api/agent/push",
+                         {"ts": now - r * st.STEP, "pings": {f"t{i}": [1.0] * 20 for i in range(40)},
+                          "traces": {f"t{i}": hops for i in range(40)}}, token=f"{n}-{TOKEN}")
+            except Exception as e:
+                errors.append(repr(e))
+        def prune_once():
+            try:
+                st.prune(db, now)
+            except Exception as e:
+                errors.append(repr(e))
+        try:
+            ts = [threading.Thread(target=push, args=(n,)) for n in names]
+            ts.append(threading.Thread(target=prune_once))
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            assert not errors, errors
+            with st.db_open(db) as c:
+                for table in ("ping", "trace", "path"):
+                    assert c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 8 * 3 * 40, table
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 def test_a_board_made_under_an_old_config_is_not_kept():
