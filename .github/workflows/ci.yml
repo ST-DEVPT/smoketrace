@@ -275,6 +275,8 @@ jobs:
           for f in docker-compose.yml docker-compose.mariadb.yml docker-compose.agent.yml docker-compose.bridge.yml; do
             docker compose -f "$f" config -q
           done
+          docker compose -f docker-compose.yml config | grep -Eq 'BIND: "?127\.0\.0\.1'
+          BIND=0.0.0.0 docker compose -f docker-compose.yml config | grep -Eq 'BIND: "?0\.0\.0\.0'
           if env -u PASSWORD docker compose -f docker-compose.yml config -q 2>/dev/null; then
             echo "docker-compose.yml starts without PASSWORD"; exit 1
           fi

@@ -13,8 +13,8 @@
 # Then open http://127.0.0.1:8099 on this computer, sign in, and add targets on the Targets page.
 # Update: docker compose pull && docker compose up -d
 #
-# BIND below is 127.0.0.1: the page answers on this computer only. Set it to 0.0.0.0 to open the page to your
-# network. Viewers on other machines and push agents need that, and then the password is what keeps it closed.
+# BIND is 127.0.0.1 unless .env says otherwise: the page answers on this computer only. To open it to your network,
+# put BIND=0.0.0.0 in .env. Viewers on other machines and push agents need that, and then the password keeps it closed.
 #
 # The common options are listed below; README.md has the rest. Lines starting with # are off; remove the # to use one.
 
@@ -37,7 +37,7 @@ services:
 
       # --- the basics ---------------------------------------------------------------------------------------
       PASSWORD: ${PASSWORD:?put PASSWORD in a file named .env next to this one}   # the sign-in for the page and its API
-      BIND: 127.0.0.1             # this computer only; 0.0.0.0 opens it to the network (see the top of this file)
+      BIND: ${BIND:-127.0.0.1}    # this computer only; BIND=0.0.0.0 in .env opens it to the network (see the top of this file)
       NAME: home                  # what the page calls this server's own probe (letters, digits, _ and -)
       # PUBLIC_URL: https://smoketrace.example.com   # this page's address, so alerts link to it
       # PORT: 8099                # the port the page listens on

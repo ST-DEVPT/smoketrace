@@ -5,8 +5,11 @@
       "type": 3,
       "title": "smoketrace",
       "description": "Network path and latency monitoring: pings and traceroutes to your targets, with history and alerts. The server runs on host networking with only NET_RAW added.",
-      "note": "Set PASSWORD before deploying: the page's sign-in. Traceroutes need host networking, so the server sees your real gateway. Not tested by us in Portainer itself: the stack is docker-compose.yml from the repository.",
-      "categories": ["monitoring", "networking"],
+      "note": "Set PASSWORD before deploying: the page's sign-in. BIND defaults to 0.0.0.0 here so the page can be reached from your network. Traceroutes need host networking, so the server sees your real gateway. Not tested by us in Portainer itself: the stack is docker-compose.yml from the repository.",
+      "categories": [
+        "monitoring",
+        "networking"
+      ],
       "platform": "linux",
       "repository": {
         "url": "https://github.com/ST-DEVPT/smoketrace",
@@ -17,6 +20,12 @@
           "name": "PASSWORD",
           "label": "PASSWORD",
           "description": "The sign-in for the page and its API. Required: the stack refuses to start without it."
+        },
+        {
+          "name": "BIND",
+          "label": "BIND",
+          "description": "Address the page listens on. 0.0.0.0 opens it to your network; 127.0.0.1 is this computer only.",
+          "default": "0.0.0.0"
         },
         {
           "name": "TZ",
