@@ -92,6 +92,348 @@ def test_trace_plan():
     assert st.lost({"a": [1.0, None], "b": [1.0, 2.0]}) == {"a"}
 
 
+def test_a_bad_name_blanks_only_its_own_target():
+    st.PINGS = 2
+    try:
+        bad = target("bad", "a..b", probe="tcp", port=9)      # a label of length 0: getaddrinfo raises UnicodeError
+        longlabel = target("long", "a" * 64 + ".example", probe="tcp", port=9)
+        good = target("good", "127.0.0.1", probe="tcp", port=9)
+        got = st.real_ping([bad, longlabel, good], 0)
+        assert got["bad"] == [None, None] and got["long"] == [None, None], got   # no address: all lost, no crash
+        assert got["good"] == [None, None], got            # refused on loopback: the gap is the good target's own
+    finally:
+        st.PINGS = st.DEFAULT_PINGS
+
+
+def test_a_typo_in_the_targets_file_keeps_the_last_good_config():
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.ini")
+        f.write_text("[Lan]\nRouter = 192.168.1.1\n", encoding="utf-8")
+        a = args(targets=f)
+        st.apply_config(a, st.load_config(a))
+        assert [t["id"] for t in st.Handler.targets] == ["lan-router"]
+        for n, bad in enumerate([b"[Lan]\nRouter = 192.168.1.1\nfoo\n",          # a line without =
+                                 b"[Lan]\nRouter = 1.1.1.1\nRouter = 2.2.2.2\n",  # a duplicate name
+                                 b"[Lan]\nRouter = \xff\xfe\n"]):                 # not UTF-8
+            f.write_bytes(bad)
+            os.utime(f, (5000 + n, 5000 + n))
+            st.maybe_reload(a)                  # logged, not raised: the round goes on
+            assert [t["id"] for t in st.Handler.targets] == ["lan-router"], bad
+
+
+def test_imports_and_saves_load_again():
+    # SmokePing labels with [ ] = and a 130-character menu, a nan and an out-of-range limit, a slave with a dot
+    text = ("*** Targets ***\nprobe = FPing\nslaves = office.lan porto\n+ Lan\nmenu = a=b [x] " + "y" * 130 +
+            "\n++ Router\nhost = 1.1.1.1\nloss_warn = -5\nloss_crit = nan\n")
+    (t,) = st.smokeping_targets(st.parse_smokeping(text.splitlines()))
+    assert not set("[]=") & set(t["group"] + t["name"]) and len(t["group"]) <= 120, t
+    assert t["loss_warn"] is None and t["loss_crit"] is None and t["slaves"] == ["porto"], t
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.json")
+        st.save_json_targets(f, [t], ["porto"])
+        (back, known) = st.load_json_targets(f)
+        assert [x["id"] for x in back] == [t["id"]] and known == ["porto"]
+    try:
+        st.target_from({"group": "a[b", "name": "x", "address": "1.1.1.1"}, "a-b-x")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a bracket in a new group name must be refused")
+    assert st.target_from({"group": "a[b", "name": "x", "address": "1.1.1.1"}, "a-b-x", strict=False)["group"] == "a[b"
+
+
+def test_an_edit_is_checked_before_it_is_kept():
+    base = [target("a", loss_warn=1.0, loss_crit=5.0)]
+    d = {"op": "save", "id": "a", "group": "g", "name": "A", "address": "10.0.0.9", "loss_warn": 9.0, "loss_crit": 5.0}
+    try:
+        st.edit_targets(base, "save", d)
+    except ValueError as e:
+        assert str(e).startswith("loss_warn"), e
+    else:
+        raise AssertionError("a warning above the critical level was saved")
+    d.update(loss_warn=1.0)
+    assert st.edit_targets(base, "save", d)[0]["loss_warn"] == 1.0
+
+
+def test_names_that_slug_to_nothing_get_stable_ids():
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.ini")
+        f.write_text("[東京]\nサーバ1 = 1.1.1.1\nサーバ = 3.3.3.3\n[大阪]\nサーバ1 = 2.2.2.2\n"
+                     f"[{'g' * 120}]\n{'n' * 120} = 5.5.5.5\n", encoding="utf-8")
+        ids = [t["id"] for t in st.load_targets(f)]
+        assert len(set(ids)) == len(ids) and all(len(i) <= 200 for i in ids), ids
+        assert [t["id"] for t in st.load_targets(f)] == ids                  # the same every time
+        assert ids[0] == "1" and ids[2].startswith("1-") and ids[2] != ids[0], ids   # slugs alike: the first keeps it
+        assert ids[1].startswith("t-"), ids                                    # no ASCII at all: a hash
+
+
+def test_a_bool_or_a_digit_is_not_a_port():
+    for bad in (True, "443", 2.0):
+        try:
+            st.make_target("x", "g", "x", "1.1.1.1", probe="tcp", port=bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"port {bad!r} accepted")
+    assert st.parse_host("tcp://1.1.1.1:²")["port"] is None
+
+
+def test_a_reload_waits_for_a_page_edit():
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.ini")
+        f.write_text("[Lan]\nRouter = 192.168.1.1\n", encoding="utf-8")
+        a = args(targets=f)
+        st.apply_config(a, st.load_config(a))
+        f.write_text("[Lan]\nRouter = 192.168.1.1\nNAS = 192.168.1.2\n", encoding="utf-8")
+        os.utime(f, (7000, 7000))
+        done = threading.Event()
+        with st.EDIT_LOCK:                                   # an edit in progress holds the lock
+            threading.Thread(target=lambda: (st.maybe_reload(a), done.set()), daemon=True).start()
+            assert not done.wait(0.3), "maybe_reload ran while the page edit held the lock"
+        assert done.wait(5)
+        assert [t["id"] for t in st.Handler.targets] == ["lan-router", "lan-nas"]
+
+
+def smokeping_from(d, files):
+    """The targets, agents and lines of a SmokePing config written as {relative path: text or bytes} under d."""
+    for name, text in files.items():
+        p = Path(d, name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+    fs = []
+    lines, base = st.read_smokeping_config(Path(d, "config"), fs)
+    secs = st.parse_smokeping(lines)
+    return st.smokeping_targets(secs), st.smokeping_agents(secs, base, fs)
+
+
+def test_smokeping_comments_continuations_and_includes():
+    with tempfile.TemporaryDirectory() as d:
+        t, _ = smokeping_from(d, {
+            "config": "*** Targets ***\nprobe = FPing\n@include \"sub/part.conf\"\n",
+            "sub/part.conf": "+ A # a note\nhost = 1.1.1.1 # the router\n"
+                             "+ Long\n++ Deep\nhost = \\\n2.2.2.2\n"          # a line ending in \\ continues
+                             "@include more.conf\n",          # relative to sub/, not to the config's folder
+            "sub/more.conf": "+ B\nhost = 3.3.3.3\n"})
+        assert [(x["id"], x["host"]) for x in t] == [("a", "1.1.1.1"), ("long-deep", "2.2.2.2"), ("b", "3.3.3.3")], t
+
+
+def test_smokeping_includes_are_confined_and_can_not_loop():
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+        secret = Path(outside, "secret.conf")
+        secret.write_text("+ Leak\nhost = 9.9.9.9\n", encoding="utf-8")       # not under the config, not a SmokePing folder
+        big = Path(d, "big.conf")
+        big.write_bytes(b"# " + b"x" * (5 << 20))
+        t, _ = smokeping_from(d, {
+            "config": f"*** Targets ***\nprobe = FPing\n@include {secret}\n@include big.conf\n+ Ok\nhost = 1.1.1.1\n"
+                      "@include loop.conf\n",
+            "loop.conf": "@include loop.conf\n+ Loop\nhost = 4.4.4.4\n"})
+        assert [x["id"] for x in t] == ["ok", "loop"], t                     # the leak and the big file are skipped
+        assert st.read_file(Path(d, "config"), Path(d), 0)                   # the main config is read wherever it is
+
+
+def test_smokeping_slave_urls_and_secrets_in_any_encoding():
+    with tempfile.TemporaryDirectory() as d:
+        _, agents = smokeping_from(d, {
+            "config": "*** Targets ***\nprobe = FPing\n+ A\nhost = 1.1.1.1\n*** Slaves ***\nsecrets = secrets\n"
+                      "+ porto\n+ office\nurl = office/api\n+ lisboa\nurl = https://lisboa.lan:8100\n",
+            "secrets": b"# caf\xe9 is not UTF-8\nporto:0123456789abcdef\noffice:fedcba9876543210\nlisboa:aaaaaaaaaaaaaaaa\n"})
+        assert set(agents) == {"porto", "lisboa"}, agents                  # office's url is not http(s): skipped
+        assert agents["lisboa"]["url"] == "https://lisboa.lan:8100" and agents["porto"]["url"] is None
+
+
+def test_a_smokeping_slave_no_target_names_probes_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "config").write_text("*** Targets ***\nprobe = FPing\n+ A\nhost = 1.1.1.1\n*** Slaves ***\n"
+                                     "secrets = secrets\n+ porto\n", encoding="utf-8")
+        Path(d, "secrets").write_text("porto:0123456789abcdef\n", encoding="utf-8")
+        a = args(smokeping=Path(d, "config"))
+        cfg = st.load_config(a)
+        assert cfg["agents"].keys() == {"porto"} and cfg["targets"][0]["slaves"] == [], cfg["targets"]
+
+
+def test_the_site_name_all_is_refused():
+    for spec in ("all=0123456789abcdef", "all=0123456789abcdef@http://x:8100"):
+        try:
+            st.parse_agents(spec, "local")
+        except SystemExit:
+            continue
+        raise AssertionError(f"{spec} accepted")
+    assert st.NAME_RE.fullmatch("all_lisboa") and not st.NAME_RE.fullmatch("all")
+
+
+def test_fping_that_cannot_run_is_a_gap_not_down():
+    real_run = st.run
+    st.PINGS = 2
+    try:
+        icmp, tcp = target("ping", "10.0.0.9"), target("tcp", "127.0.0.1", probe="tcp", port=9)
+        cannot = subprocess.CompletedProcess(["fping"], 4, "", "can't create socket (Operation not permitted)")
+        st.run = lambda cmd, timeout: cannot
+        got = st.real_ping([icmp, tcp], 0)
+        assert "ping" not in got and got["tcp"] == [None, None], got    # no ICMP numbers, the TCP ones survive
+        try:
+            st.real_ping([icmp], 0)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("an ICMP-only round that could not run gave numbers")
+        st.run = lambda cmd, timeout: subprocess.CompletedProcess(cmd, 2, "", "10.0.0.9 : - -\n")   # a name not resolved
+        assert st.real_ping([icmp], 0) == {"ping": [None, None]}                  # a real answer: down, not a gap
+    finally:
+        st.run = real_run
+        st.PINGS = st.DEFAULT_PINGS
+
+
+def test_ipv6_hosts_fping6_and_round_trips():
+    assert st.HOST_RE.fullmatch("::1") and st.HOST_RE.fullmatch("::ffff:1.2.3.4") and st.HOST_RE.fullmatch("a" * 253)
+    assert not st.HOST_RE.fullmatch("a" * 254) and not st.HOST_RE.fullmatch("-x")
+    assert st.parse_host("[::1]") == {"host": "::1", "probe": "icmp"}
+    assert st.parse_host("dns://[2001:db8::1]/x.org") == {"host": "2001:db8::1", "probe": "dns", "lookup": "x.org"}
+    assert st.parse_host("icmp6://dual.example") == {"host": "dual.example", "probe": "icmp", "family": 6}
+    for t in (target("a", "::1"), target("b", "2606:4700::1111", probe="tcp", port=443),
+              target("c", "dual.example", family=6), target("d", "2001:db8::1", probe="dns", lookup="x.org")):
+        back = st.parse_host(st.address(t))
+        assert (back["host"], back.get("family")) == (t["host"], t.get("family")), (t, back)
+    try:
+        st.target_from({"group": "g", "name": "n", "address": "tcp://2001:db8::1"}, "g-n")
+    except ValueError as e:
+        assert str(e).startswith("address:"), e
+    else:
+        raise AssertionError("an unbracketed IPv6 address in tcp:// was saved")
+    assert st.target_from({"group": "g", "name": "n", "address": "tcp://2001:db8::1"}, "g-n", strict=False)["port"] == 1
+    lines = "*** Targets ***\nprobe = FPing\n+ Dual\nhost = dual.example\n++ Six\nprobe = FPing6\nhost = six.example\n" \
+            "+ V4\nhost = 10.0.0.1\n"
+    fam = {t["id"]: t["family"] for t in st.smokeping_targets(st.parse_smokeping(lines.splitlines()))}
+    assert fam == {"dual-six": 6, "dual": None, "v4": None}, fam     # FPing6 is IPv6 only; the rest say nothing
+    real_fping, real_run, real_ping_all = st.fping, st.run, st.PINGS
+    calls, cmds = [], []
+    try:
+        st.fping = lambda hosts, family=None: calls.append((family, hosts)) or {}
+        st.real_ping([target("v4", "10.0.0.9"), target("v6", "2001:db8::1", family=6)], 0)
+        assert sorted(calls, key=lambda c: c[0] or 0) == [(None, ["10.0.0.9"]), (6, ["2001:db8::1"])], calls
+        st.fping = real_fping
+        st.run = lambda cmd, timeout: cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", "")
+        st.fping(["::1"], 6)
+        assert cmds[-1][1] == "-6" and cmds[-1][-2:] == ["--", "::1"], cmds[-1]
+        st.fping(["10.0.0.1"])
+        assert "-6" not in cmds[-1]
+    finally:
+        st.fping, st.run, st.PINGS = real_fping, real_run, real_ping_all
+    m6 = st.mtr_command(target("m", "dual.example", family=6))
+    assert "-6" in m6 and m6[-2:] == ["--", "dual.example"], m6
+    assert "-6" not in st.mtr_command(target("n", "10.0.0.9"))
+    assert st.agent_view(target("v", "::1")) == {"id": "v", "host": "::1", "probe": "icmp", "port": None, "lookup": None}
+    assert st.agent_view(target("w", "dual.example", family=6))["family"] == 6
+    assert st.agent_targets([st.agent_view(target("w", "dual.example", family=6))])[0]["family"] == 6
+
+
+def test_dns_queries_keep_their_deadline_and_check_names():
+    dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    dns.bind(("127.0.0.1", 0))
+    port = dns.getsockname()[1]
+
+    def drip():                            # answers every query with a wrong id, a little at a time, for 3 s
+        q, peer = dns.recvfrom(512)
+        end = time.time() + 3
+        while time.time() < end:
+            dns.sendto(bytes([q[0] ^ 0xFF, q[1] ^ 0xFF]) + b"\x81\x80" + bytes(8), peer)
+            time.sleep(0.1)
+    threading.Thread(target=drip, daemon=True).start()
+    orig = socket.getaddrinfo
+    socket.getaddrinfo = lambda h, p, **kw: orig(h, port if p == 53 else p, **kw)
+    try:
+        start = time.monotonic()
+        try:
+            st.dns_query("127.0.0.1", "example.org", timeout=1.0)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("a wrong-id answer counted as the reply")
+        assert time.monotonic() - start < 2.5, "stray replies pushed the deadline back"
+        for bad in ("a" * 64 + ".example", "a..b", ""):
+            try:
+                st.dns_query("127.0.0.1", bad, timeout=0.1)
+            except OSError:
+                continue
+            raise AssertionError(f"{bad!r} sent as a query")
+    finally:
+        socket.getaddrinfo = orig
+        dns.close()
+
+
+def test_run_survives_bad_bytes_and_escaped_helpers():
+    r = st.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'ok \\x81')"], 20)
+    assert r.returncode == 0 and r.stdout.startswith("ok"), r             # one bad byte is not a lost round
+    if os.name != "posix":
+        return
+    start = time.monotonic()
+    try:                                                                    # a helper keeps the pipe open after the kill
+        st.run(["sh", "-c", "setsid sleep 30 & echo started"], 1)
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        raise AssertionError("a run that outlived its timeout returned normally")
+    assert time.monotonic() - start < 15, "run waited on the pipe of an escaped helper"
+
+
+def test_lossy_keeps_its_state_through_a_failed_round():
+    lossy = st.Lossy()
+    lossy.update({"a": [None, 1.0]})
+    assert lossy.fresh == {"a"}
+    lossy.update(None)                                                       # fping failed: no numbers, no change
+    assert lossy.fresh == set() and lossy.before == {"a"}
+    lossy.update({"a": [None]})
+    assert lossy.fresh == set()                                              # still lossy: not newly lossy
+    lossy.update({"a": [1.0]})
+    lossy.update({"a": [None]})
+    assert lossy.fresh == {"a"}                                              # back and lossy again: fresh
+
+
+def test_trace_turns_cover_every_target_when_rounds_skip_steps():
+    many = [target(f"t{i:03d}", f"10.0.{i // 250}.{i % 250}") for i in range(555)]
+    room = st.trace_capacity()
+    k = math.ceil(555 / (room * 3 // 4))
+    seen = {t["id"] for r in range(k) for t in st.trace_plan(many, 1_000_200 + r * 2 * st.STEP, turn=r)}
+    assert len(seen) == 555, len(seen)                  # every turn in turn: the step number is not used
+    ts = 1_000_200
+    assert len({t["id"] for t in st.trace_plan(many, ts, turn=0)}) < 555
+
+
+def test_an_outage_or_a_partial_trace_is_not_a_route_change():
+    full, cut = [hop(1, "a"), hop(2, "b"), hop(3, "c")], [hop(1, "a"), hop(2, "b")]
+    segs, known = st.route_segments([(ts, st.path_key(h)) for ts, h in ((0, full), (300, cut), (600, full))])
+    assert len(segs) == 1 and known == [["a", "b", "c"]], (segs, known)       # the silence did not start a route
+    segs, known = st.route_segments([(ts, st.path_key(h)) for ts, h in ((0, [hop(1, "a"), hop(2, "b"), hop(3, None, 100),
+                                                                          hop(4, "d")]), (300, [hop(1, "a"),
+                                                                          hop(2, None, 100), hop(3, "c"), hop(4, "d")]))])
+    assert known == [["a", "b", None, "d"]], known      # two partial traces never mix into a route no trace showed
+    segs, known = st.route_segments([(0, "a,x,,d"), (300, "a,x,y,d"), (600, "a,x,,d")])
+    assert len(segs) == 1 and known == [["a", "x", "y", "d"]], (segs, known)   # the fuller one is kept as the route
+
+
+def test_rate_limited_hops_only_blame_with_ping_loss():
+    assert st.hop_info(None, [hop(1, "a"), hop(2, "b", 80)], loss=0) is None   # 0 % ping loss: nobody to blame
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        r = [hop(1, "a"), hop(2, "b", 80)]          # the destination answers 20 % of its mtr replies
+        st.store(db, [], [("local", "t", ts, json.dumps(r), st.path_key(r)) for ts in (0, 300)], 300)
+        with st.db_open(db) as c:
+            c.execute("INSERT INTO ping (source, target, ts, median, loss, jitter, rtts) VALUES ('local','t',300,10.0,0.0,0.0,'[]')")
+            detail = st.trace_detail(c, "local", "t", None, "round")
+            assert detail["cur"]["origin"] is None and detail["prev"]["origin"] == 2   # no row: as before
+
+
+def test_clean_hops_refuses_fake_addresses_and_repeated_ttls():
+    def h(ttl, ip):
+        return {"ttl": ttl, "ip": ip, "asn": None, "loss": 0}
+    assert st.clean_hops([h(1, "1.1.1.1"), h(2, None)])[1]["ip"] is None
+    for bad in ([h(1, "...."), ], [h(1, "deadbeef")], [h(1, "1.1.1.1.1")], [h(1, "1.1.1.1"), h(1, "2.2.2.2")]):
+        try:
+            st.clean_hops(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)
@@ -233,10 +575,10 @@ def test_hosts_and_mtr_commands():
             continue
         raise AssertionError(bad)
     st.ASN_LOOKUP = True
-    assert st.mtr_command(target("a", "1.1.1.1")) == ["mtr", "--json", "-n", "-c", "10", "-z", "1.1.1.1"]
-    assert st.mtr_command(target("b", "h", probe="tcp", port=443))[-4:] == ["-T", "-P", "443", "h"]
+    assert st.mtr_command(target("a", "1.1.1.1")) == ["mtr", "--json", "-n", "-c", "10", "-z", "--", "1.1.1.1"]
+    assert st.mtr_command(target("b", "h", probe="tcp", port=443))[-5:] == ["-T", "-P", "443", "--", "h"]
     cmd = st.mtr_command(target("c", "9.9.9.9", probe="dns", lookup="example.org"))
-    assert cmd[-4:] == ["-T", "-P", "53", "9.9.9.9"]
+    assert cmd[-5:] == ["-T", "-P", "53", "--", "9.9.9.9"]
 
 
 def test_route_segments():

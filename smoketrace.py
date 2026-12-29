@@ -24,6 +24,7 @@ import functools
 import hashlib
 import hmac
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -49,6 +50,7 @@ from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from secrets import randbelow
 from urllib.parse import parse_qs, unquote, urlparse
 
 VERSION = "0.17.0"           # the top of CHANGELOG.md says the same; a test checks
@@ -71,8 +73,9 @@ ALERT_ROUNDS = 2            # a new status or route must hold this many rounds b
 SESSION_DAYS = 30
 PROBES = ("icmp", "tcp", "dns")
 STATUS_CODE = {"ok": 0, "warn": 1, "crit": 2, "down": 3, "stale": 4}
-HOST_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*")   # no leading "-": a host must never parse as a probe option
-NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")   # site names: as written, case kept
+# no leading "-": a host must never parse as a probe option; IPv6 literals start with ":" or a digit
+HOST_RE = re.compile(r"[A-Za-z0-9_:][A-Za-z0-9_.:-]{0,252}")
+NAME_RE = re.compile(r"(?!all$)[A-Za-z0-9][A-Za-z0-9_-]{0,31}")   # site names, case kept; `all` is every site's board
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,199}")
 LOOKUP_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}")
 IP_RE = re.compile(r"[0-9A-Fa-f.:]{2,45}")
@@ -100,11 +103,20 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
 
+def target_id(group, name):
+    """The id of a target: its slug, or a hash when the name has no ASCII letters or digits (東京 -> t-xxxxxxxxxx).
+    Only names that could not be an id before change; every id that worked stays as it was."""
+    s = f"{group}-{name}"
+    return slug(s)[:200].strip("-") or "t-" + hashlib.sha1(s.encode()).hexdigest()[:10]
+
+
 def make_target(tid, group, name, host, probe="icmp", port=None, lookup=None, slaves=None, master=True,
-                loss_warn=None, loss_crit=None, latency_warn=None):
-    """slaves None: every agent probes it; master: the server's own probe does too. Thresholds None: the defaults."""
+                loss_warn=None, loss_crit=None, latency_warn=None, family=None):
+    """slaves None: every agent probes it; master: the server's own probe does too. Thresholds None: the defaults.
+    family 6: an ICMP target measured over IPv6 (FPing6); None: whatever the system picks."""
     t = {"id": tid, "group": group, "name": name, "host": host, "probe": probe, "port": port, "lookup": lookup,
-         "slaves": slaves, "master": master, "loss_warn": loss_warn, "loss_crit": loss_crit, "latency_warn": latency_warn}
+         "slaves": slaves, "master": master, "loss_warn": loss_warn, "loss_crit": loss_crit, "latency_warn": latency_warn,
+         "family": family}
     check_target(t)
     return t
 
@@ -117,7 +129,9 @@ def check_target(t):
         raise ValueError(f"invalid host {t.get('host')!r}")
     if t.get("probe") not in PROBES:
         raise ValueError(f"unknown probe {t.get('probe')!r}")
-    if t["probe"] == "tcp" and not (isinstance(t.get("port"), int) and 1 <= t["port"] <= 65535):
+    if t.get("family") not in (None, 6) or (t.get("family") and t["probe"] != "icmp"):
+        raise ValueError(f"bad family {t.get('family')!r}")
+    if t["probe"] == "tcp" and not (type(t.get("port")) is int and 1 <= t["port"] <= 65535):
         raise ValueError(f"bad TCP port {t.get('port')!r}")
     if t["probe"] == "dns" and not (isinstance(t.get("lookup"), str) and LOOKUP_RE.fullmatch(t["lookup"])):
         raise ValueError(f"bad DNS lookup {t.get('lookup')!r}")
@@ -133,54 +147,65 @@ def duration(value, name):
 
 
 def parse_host(value):
-    """`host`, `tcp://host:port` or `dns://server/name` -> probe fields."""
+    """`host`, `icmp6://host` (IPv6 only), `tcp://host:port` or `dns://server/name` -> probe fields. IPv6 literals
+    may be in [brackets]; the bracket-less form is only for ICMP and DNS, where no port follows."""
     v = value.strip()
     if v.startswith("tcp://"):
         host, _, port = v[6:].rpartition(":")
-        return {"host": host.strip("[]"), "probe": "tcp", "port": int(port) if port.isdigit() else None}
+        return {"host": host.strip("[]"), "probe": "tcp", "port": int(port) if port.isdecimal() else None}
     if v.startswith("dns://"):
         host, _, name = v[6:].partition("/")
-        return {"host": host, "probe": "dns", "lookup": name or "example.com"}
-    return {"host": v, "probe": "icmp"}
+        return {"host": host.strip("[]"), "probe": "dns", "lookup": name or "example.com"}
+    if v.startswith("icmp6://"):
+        return {"host": v[8:].strip("[]"), "probe": "icmp", "family": 6}
+    return {"host": v.strip("[]"), "probe": "icmp"}
 
 
 def load_targets(path):
     """INI file: [Group] sections, one `Name = host` per line (or tcp://host:port, dns://server/name)."""
     cp = configparser.ConfigParser(delimiters=("=",), inline_comment_prefixes=("#", ";"), interpolation=None)
     cp.optionxform = str
-    if not cp.read(path, encoding="utf-8"):
+    try:
+        found = cp.read(path, encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError) as e:     # a typo must not escape as a traceback every round
+        raise SystemExit(f"{path}: {e}")
+    if not found:
         raise SystemExit(f"no targets file: {path}")
     targets, seen = [], set()
     for group in cp.sections():
         for name, value in cp[group].items():
-            tid = slug(f"{group}-{name}")
+            tid = target_id(group, name)
             try:
                 t = make_target(tid, group, name, **parse_host(value))
             except ValueError as e:
                 raise SystemExit(f"{path}: {group}/{name}: {e}")
-            if tid in seen:
-                raise SystemExit(f"{path}: duplicate target: {group}/{name}")
+            if tid in seen:          # two names that slug alike ("東京" and "大阪"): the later one gets a hash suffix
+                tid = f"{tid[:193]}-{hashlib.sha1(f'{group}-{name}'.encode()).hexdigest()[:6]}"
+                t["id"] = tid
             seen.add(tid)
             targets.append(t)
     return targets
 
 
 def address(t):
-    """A target's address as it is written: host, tcp://host:port or dns://server/name."""
+    """A target's address as it is written: host, icmp6://host, tcp://host:port or dns://server/name."""
     if t["probe"] == "tcp":
         return f"tcp://{'[' + t['host'] + ']' if ':' in t['host'] else t['host']}:{t['port']}"
-    return f"dns://{t['host']}/{t['lookup']}" if t["probe"] == "dns" else t["host"]
+    if t["probe"] == "dns":
+        return f"dns://{t['host']}/{t['lookup']}"
+    return f"icmp6://{t['host']}" if t.get("family") == 6 else t["host"]
 
 
 EDITABLE = ("group", "name", "address", "slaves", "master", "loss_warn", "loss_crit", "latency_warn")
 
 
-def target_from(d, tid):
-    """A target from the page's fields (or a targets.json entry); ValueError names the field that is wrong."""
+def target_from(d, tid, strict=True):
+    """A target from the page's fields (or a targets.json entry); ValueError names the field that is wrong.
+    strict=False keeps the label rules off: a targets.json written before they existed still loads."""
     group, name = str(d.get("group") or "").strip(), str(d.get("name") or "").strip()
-    if not group or len(group) > 120 or any(c in group for c in "[]\n\r"):
+    if not group or (strict and (len(group) > 120 or any(c in group for c in "[]\n\r"))):
         raise ValueError("group: a name without [ ] or line breaks, up to 120 characters")
-    if not name or len(name) > 120 or any(c in name for c in "=\n\r"):
+    if not name or (strict and (len(name) > 120 or any(c in name for c in "=\n\r"))):
         raise ValueError("name: a name without = or line breaks, up to 120 characters")
     slaves = d.get("slaves")
     if slaves is not None and not (isinstance(slaves, list) and all(isinstance(x, str) and NAME_RE.fullmatch(x) for x in slaves)):
@@ -194,8 +219,11 @@ def target_from(d, tid):
             limits[k] = float(v)
         else:
             raise ValueError(f"{k}: a number" + (" from 0 to 100" if k != "latency_warn" else " of ms"))
+    addr = str(d.get("address") or "")
+    if strict and re.match(r"tcp://[^\[\]/]*:[^\[\]/]*:", addr):   # tcp://2001:db8::1 would read as port 1
+        raise ValueError("address: an IPv6 address in tcp:// goes in brackets, tcp://[2001:db8::1]:443")
     try:
-        return make_target(tid, group, name, **parse_host(str(d.get("address") or "")), slaves=slaves,
+        return make_target(tid, group, name, **parse_host(addr), slaves=slaves,
                            master=d.get("master", True) is not False, **limits)
     except ValueError as e:
         raise ValueError(f"address: {e}")
@@ -206,7 +234,7 @@ def load_json_targets(path):
     -> (targets, the agents it already knew, or None when it predates that list)"""
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
-        targets = [target_from(d, d["id"]) for d in body["targets"]]
+        targets = [target_from(d, d["id"], strict=False) for d in body["targets"]]
         known = body.get("agents")
         if known is not None and not (isinstance(known, list) and all(isinstance(x, str) for x in known)):
             raise ValueError("agents: a list of agent names")
@@ -240,12 +268,14 @@ def edit_targets(targets, op, d):
         raise ValueError("op: save or delete")
     if d.get("id") and i is None:
         raise ValueError("id: no such target")
-    tid = out[i]["id"] if i is not None else slug(f"{d.get('group')}-{d.get('name')}")
+    tid = out[i]["id"] if i is not None else target_id(str(d.get("group")), str(d.get("name")))
     taken = {t["id"] for k, t in enumerate(out) if k != i}
     base, n = tid, 2
     while tid in taken:                    # a new target never takes an old one's id (nor its history)
         tid, n = f"{base}-{n}", n + 1
     t = target_from(d, tid)
+    if t["loss_warn"] is not None and t["loss_crit"] is not None and t["loss_warn"] > t["loss_crit"]:
+        raise ValueError("loss_warn: must not be above loss_crit")    # a warning above the critical level never shows
     if any((x["group"], x["name"]) == (t["group"], t["name"]) for k, x in enumerate(out) if k != i):
         raise ValueError("name: this group already has a target with that name")
     if i is None:
@@ -280,6 +310,7 @@ INHERITED = ("probe", "slaves", "nomasterpoll", "port", "lookup", "loss_warn", "
 
 
 SECTION_FILES = ("General", "Database", "Probes", "Slaves", "Targets")   # split layouts (Debian, linuxserver)
+SMOKEPING_ROOTS = ("/etc/smokeping", "/config", "/usr/local/etc/smokeping", "/opt/smokeping")   # includes may live here
 
 
 def locate(path, base):
@@ -313,25 +344,47 @@ def smokeping_main(path):
     return None, [path / f for f in found]
 
 
-def read_smokeping(path, files, depth=0, base=None):
-    """The config's lines with every @include expanded; `files` collects each file read (for reloads)."""
+def read_file(path, base, depth):
+    """Text of a SmokePing file. An include or the secrets file must be a regular file of up to 4 MB under the
+    config's folder or a SMOKEPING_ROOTS folder: a path written in the config cannot make us read /dev/zero or
+    /etc/passwd. The main config itself (depth 0) is read wherever it is."""
+    if depth and path.exists():
+        real = path.resolve()
+        roots = [base.resolve(), *(Path(r).resolve() for r in SMOKEPING_ROOTS)]
+        if not (real.is_file() and real.stat().st_size <= 4 << 20 and any(real.is_relative_to(r) for r in roots)):
+            raise OSError("not a regular file of up to 4 MB under the config's folder or a SmokePing folder")
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def read_smokeping(path, files, depth=0, base=None, chain=()):
+    """The config's lines with every @include expanded; `files` collects each file read (for reloads). Like SmokePing,
+    a comment is cut at #, a line ending in \\ continues on the next, and an include is relative to the file that
+    names it (the config's own folder is the fallback)."""
     if depth > 10:
         raise SystemExit(f"{path}: @include nested too deep")
     path = Path(path)
     base = base or path.parent
+    if path in chain:
+        log(f"@include {path} skipped: it includes itself")
+        return []
     files.append(path)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = read_file(path, base, depth)
     except OSError as e:
         if depth == 0:
             raise SystemExit(f"cannot read {path}: {e}")
         log(f"@include {path} skipped: {e.strerror or e}")      # one missing include must not stop the rest
         return []
-    lines = []
-    for line in text.splitlines():
-        s = line.strip()
+    lines, it = [], iter(text.splitlines())
+    for line in it:
+        s = re.sub(r"\s*#.*", "", line).strip()
+        while s.endswith("\\"):
+            s = s[:-1] + " " + re.sub(r"\s*#.*", "", next(it, "")).strip()
         if s.startswith("@include"):
-            lines += read_smokeping(locate(s[len("@include"):].strip(), base), files, depth + 1, base)
+            inc = s[len("@include"):].strip().strip("\"'")
+            near = path.parent / inc
+            target = near if not inc.startswith(("/", "\\")) and near.exists() else locate(inc, base)
+            lines += read_smokeping(target, files, depth + 1, base, chain + (path,))
         else:
             lines.append(s)
     return lines
@@ -369,6 +422,11 @@ def parse_smokeping(lines):
     return secs
 
 
+def clean(s):
+    """A label the target page and targets.json can hold: no [ ] = or line breaks, at most 120 characters."""
+    return re.sub(r"[\[\]=\r\n]+", " ", str(s)).strip()[:120]
+
+
 def smokeping_targets(secs):
     """Targets with a host and a supported probe; groups from the + / ++ tree; probe settings inherited."""
     probes, parent = {}, None   # probe name -> (kind of probe, its attributes)
@@ -385,7 +443,7 @@ def smokeping_targets(secs):
         while stack[-1][0] >= level:
             stack.pop()
         _, path, labels, inherit = stack[-1]
-        path, labels = path + [name], labels + [attrs.get("menu") or attrs.get("title") or name]
+        path, labels = path + [name], labels + [clean(attrs.get("menu") or attrs.get("title") or name) or name]
         inherit = {**inherit, **{k: attrs[k] for k in INHERITED if k in attrs}}
         stack.append((level, path, labels, inherit))
         host = attrs.get("host")
@@ -401,14 +459,26 @@ def smokeping_targets(secs):
             skipped.append(f"{where} (probe {inherit['probe']})")
             continue
         tid = slug("-".join(path))
+
+        def num(k):      # a limit the page could not use is dropped with a log line; nan fails the range check
+            if inherit.get(k) is None:
+                return None
+            try:
+                v = float(inherit[k])
+            except ValueError:
+                v = None
+            if v is None or not 0 <= v <= (60000 if k == "latency_warn" else 100):
+                log(f"{where}: {k} = {inherit[k]!r} ignored")
+                return None
+            return v
         try:
-            num = lambda k: None if inherit.get(k) is None else float(inherit[k])
             port = inherit.get("port") or pattrs.get("port") or "80"
             t = make_target(tid, " / ".join(labels[:-1]) or "Targets", labels[-1], host, probe=kind,
                             port=int(port) if kind == "tcp" else None,
                             lookup=(inherit.get("lookup") or pattrs.get("lookup") or "example.com") if kind == "dns" else None,
-                            slaves=inherit.get("slaves", "").split(),
+                            slaves=[x for x in inherit.get("slaves", "").split() if NAME_RE.fullmatch(x)],
                             master=inherit.get("nomasterpoll", "no").lower() not in ("yes", "true", "1"),
+                            family=6 if kind_name == "FPing6" else None,
                             loss_warn=num("loss_warn"), loss_crit=num("loss_crit"), latency_warn=num("latency_warn"))
         except ValueError as e:
             skipped.append(f"{where} ({e})")
@@ -432,14 +502,16 @@ def smokeping_agents(secs, base, files):
     path = locate(root.get("secrets", "smokeping_secrets"), base)
     files.append(path)
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_file(path, base, 1).splitlines()
     except OSError as e:
         log(f"cannot read the slaves' secrets ({e}): set AGENTS instead")
         return {}
     secrets = dict(line.strip().split(":", 1) for line in lines if ":" in line and not line.lstrip().startswith("#"))
     agents = {}
     for n, attrs in slaves:
-        if not NAME_RE.fullmatch(n):
+        if attrs.get("url") and not attrs["url"].startswith(("http://", "https://")):   # a url that cannot be fetched
+            log(f"slave {n!r} ignored: its url must start with http:// or https://")
+        elif not NAME_RE.fullmatch(n):
             log(f"slave {n!r} ignored: agent names are letters, digits, _ and -")
         elif not secrets.get(n, "").strip():
             log(f"slave {n!r} ignored: no secret for it in {path}")
@@ -489,9 +561,14 @@ def load_config(a):
     if edited.exists():
         (targets, known), source = load_json_targets(edited), "page"
         files.append(edited)
+    sp = set(agents)                                   # SmokePing's own slaves: its config already says who probes what
     agents.update(parse_agents(a.agents, a.name))      # AGENTS adds to (or overrides) SmokePing's slaves
     agents.pop(a.name, None)
-    new = add_new_agents(targets, agents, set(known) if known is not None else None)
+    if known is not None:
+        known = set(known)
+    elif source == "smokeping":                        # a slave no target names probes nothing, as in SmokePing
+        known = sp | {n for t in targets for n in t["slaves"] or ()}
+    new = add_new_agents(targets, agents, known)
     if new:
         log(f"new agent{'s' if len(new) > 1 else ''} {', '.join(new)}: probing all {len(targets)} targets")
     if source == "page" and (new or known is None):    # remember them, so unticking one later sticks
@@ -527,15 +604,19 @@ def run(cmd, timeout):
     """subprocess.run in a process group of its own: a timeout kills the whole group, so mtr's helpers
     (mtr-packet, the child that looks up AS numbers) go with it instead of piling up until no process or thread
     can start. Every process is waited for here; tini, PID 1 in the image, reaps whatever escapes."""
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as p:
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                          start_new_session=True) as p:
         try:
             out, err = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(p.pid, signal.SIGKILL) if hasattr(os, "killpg") else p.kill()   # Windows: no groups
-            except ProcessLookupError:
+            except OSError:                  # already gone (ProcessLookupError), or not ours to signal
                 pass
-            p.communicate()
+            try:                             # an escaped helper may hold the pipe open: do not wait for it for ever
+                p.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
             raise
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
@@ -545,11 +626,17 @@ def fping_timeout(n_hosts):
     return min(max(PINGS * 3 + 30, n_hosts * PINGS * 0.015 + 30), max(STEP - 10, PINGS * 3 + 30))
 
 
-def fping(hosts):
-    # Same flags as SmokePing's FPing probe; one fping call covers every ICMP target.
+def fping(hosts, family=None):
+    # Same flags as SmokePing's FPing probe; one fping call covers every ICMP target of one family (-6: IPv6 only).
     hosts = sorted(set(hosts))
-    r = run(["fping", "-C", str(PINGS), "-q", "-B1", "-r1", "-i10", *hosts], fping_timeout(len(hosts)))
-    return parse_fping(r.stderr)   # exit code 1/2 just means some host was unreachable
+    r = run(["fping", *(["-6"] if family == 6 else []), "-C", str(PINGS), "-q", "-B1", "-r1", "-i10", "--", *hosts],
+            fping_timeout(len(hosts)))
+    out = parse_fping(r.stderr)
+    # 0: all answered; 1: some host did not answer; 2: some name did not resolve (both still print their rows).
+    # Anything else, or 1 with no rows, is fping failing to run (no raw socket, no network): not "down".
+    if r.returncode not in (0, 1, 2) or (r.returncode == 1 and not out):
+        raise RuntimeError(r.stderr.strip()[-300:] or f"fping exit {r.returncode}")
+    return out
 
 
 def spaced(n, fn):
@@ -570,7 +657,7 @@ def tcp_ping(t):
     """Time to open a TCP connection, like SmokePing's TCPPing; the name is resolved once, outside the timing."""
     try:
         fam, _, _, _, addr = socket.getaddrinfo(t["host"], t["port"], type=socket.SOCK_STREAM)[0]
-    except OSError:
+    except (OSError, UnicodeError):          # a label over 63 characters is a UnicodeError, not an OSError
         return [None] * PINGS
 
     def connect():
@@ -581,38 +668,61 @@ def tcp_ping(t):
 
 
 def dns_query(server, name, qtype=1, timeout=2.0):
-    """One query over UDP -> the response; raises OSError on timeout. Any answer counts, even NXDOMAIN."""
-    qid = random.randrange(65536)
+    """One query over UDP -> the response; raises OSError on timeout. Any answer counts, even NXDOMAIN. Replies with
+    another id, or from anyone but the server, are ignored; the deadline holds however many of them come."""
+    labels = [p.encode() for p in name.strip(".").split(".")]
+    if not all(0 < len(p) < 64 for p in labels) or sum(len(p) + 1 for p in labels) > 254:
+        raise OSError(f"bad DNS name {name!r}")          # a label over 63 bytes would send a malformed query
+    qid = randbelow(65536)                               # unpredictable: a spoofed reply must guess it
     q = (struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
-         + b"".join(bytes([len(p)]) + p.encode() for p in name.strip(".").split(".")) + b"\0"
-         + struct.pack(">HH", qtype, 1))
+         + b"".join(bytes([len(p)]) + p for p in labels) + b"\0" + struct.pack(">HH", qtype, 1))
     fam, _, _, _, addr = socket.getaddrinfo(server, 53, type=socket.SOCK_DGRAM)[0]
+    end = time.monotonic() + timeout
     with socket.socket(fam, socket.SOCK_DGRAM) as s:
-        s.settimeout(timeout)
-        s.sendto(q, addr)
-        while True:
-            data, _ = s.recvfrom(4096)
-            if data[:2] == q[:2]:
+        s.connect(addr)                                  # the kernel drops other senders; a refused port fails at once
+        s.send(q)
+        while (left := end - time.monotonic()) > 0:
+            s.settimeout(left)
+            data = s.recv(4096)
+            if len(data) >= 12 and data[:2] == q[:2] and data[2] & 0x80:
                 return data
+    raise TimeoutError("no answer")
 
 
 def dns_ping(t):
-    """Time to an answer from a DNS server, like SmokePing's DNS probe."""
-    return spaced(PINGS, lambda: dns_query(t["host"], t["lookup"]))
+    """Time to an answer from a DNS server, like SmokePing's DNS probe; the server's name is resolved once, outside
+    the timing, as TCP targets are."""
+    try:
+        ip = socket.getaddrinfo(t["host"], 53, type=socket.SOCK_DGRAM)[0][4][0]
+    except (OSError, UnicodeError):
+        return [None] * PINGS
+    return spaced(PINGS, lambda: dns_query(ip, t["lookup"]))
 
 
 def real_ping(targets, _ts):
     """{target id: rtts}: one fping for every ICMP target, TCP connects and DNS queries in threads."""
     icmp = [t for t in targets if t["probe"] == "icmp"]
-    out = {}
+    out, failed = {}, None
     with ThreadPoolExecutor(max_workers=16) as pool:
         futs = {t["id"]: pool.submit(tcp_ping if t["probe"] == "tcp" else dns_ping, t)
                 for t in targets if t["probe"] != "icmp"}
-        if icmp:
-            by_host = fping([t["host"] for t in icmp])
-            out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in icmp})
+        for family in (None, 6):           # one fping per address family: FPing6 must not be measured over IPv4
+            group = [t for t in icmp if (t.get("family") == 6) == (family == 6)]
+            if not group:
+                continue
+            try:
+                by_host = fping([t["host"] for t in group], family)
+                out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in group})
+            except RuntimeError as e:      # the TCP and DNS numbers of this round still count
+                log(f"fping failed: {e}")
+                failed = e
+        if failed and not futs and not out:
+            raise failed
         for tid, f in futs.items():
-            out[tid] = f.result()
+            try:
+                out[tid] = f.result()
+            except Exception as e:      # one bad target leaves a gap for itself; the others keep their numbers
+                log(f"{tid}: probe failed: {e}")
     return out
 
 
@@ -631,7 +741,7 @@ def parse_mtr(text):
 
 
 def mtr_command(t):
-    cmd = ["mtr", "--json", "-n", "-c", str(MTR_CYCLES)]
+    cmd = ["mtr", "--json", "-n", "-c", str(MTR_CYCLES), *(["-6"] if t.get("family") == 6 else [])]
     if ASN_LOOKUP:
         cmd.append("-z")                     # the AS of every hop (asks origin.asn.cymru.com over DNS)
     if t["probe"] == "tcp":
@@ -640,7 +750,7 @@ def mtr_command(t):
         # TCP to port 53: a UDP probe gets no answer from a DNS server (the port is open, the payload is not
         # a query), so the trace would end in silence; every DNS server must answer on TCP 53 too (RFC 7766)
         cmd += ["-T", "-P", "53"]
-    return cmd + [t["host"]]
+    return cmd + ["--", t["host"]]
 
 
 def mtr(t, _ts):
@@ -679,16 +789,17 @@ def trace_rounds():
     return max(1, round(TRACE_STEP / STEP)) if TRACE_STEP else 1
 
 
-def trace_plan(targets, ts, lossy=()):
+def trace_plan(targets, ts, lossy=(), turn=None):
     """The targets traced this round: all of them when they fit and TRACE_STEP asks for no fewer, else each in
     turn every k rounds, plus (in the room left) those that started losing packets in the last round, where a
-    traceroute says the most."""
+    traceroute says the most. `turn` counts rounds; the default is the step's number, which skips a slot
+    whenever a round takes two steps (every second round then traces the same half of the targets)."""
     room = trace_capacity()
     k = max(trace_rounds(), math.ceil(len(targets) / max(1, room * 3 // 4)) if len(targets) > room else 1)
     if k == 1:
         return targets
     ordered = sorted(targets, key=lambda t: t["id"])
-    plan = ordered[ts // STEP % k::k]
+    plan = ordered[(ts // STEP if turn is None else turn) % k::k]
     ids = {t["id"] for t in plan}
     return plan + [t for t in ordered if t["id"] in lossy and t["id"] not in ids][:room - len(plan)]
 
@@ -705,15 +816,20 @@ class Lossy:
         self.before, self.fresh = set(), set()
 
     def update(self, pings):
+        """A round without numbers (None) changes nothing: its targets keep the state they had."""
+        pings = pings or {}
         now = lost(pings)
-        self.fresh, self.before = now - self.before, now
+        self.fresh, self.before = now - self.before, (self.before - set(pings)) | now
 
 
-def probe_round(targets, ts, ping_fn, trace_fn, lossy=()):
+ROUNDS = itertools.count()     # ponytail: one count for every collector in the process; per-collector counts need the callers changed
+
+
+def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None):
     """Latency and traceroutes go out together, so both describe the same minutes; with many targets only
     some are traced each round (trace_plan). -> ({target id: rtts} or None when the latency probe itself
     failed, {target id: hops})"""
-    traced = trace_plan(targets, ts, lossy)
+    traced = trace_plan(targets, ts, lossy, next(ROUNDS) if turn is None else turn)
     with ThreadPoolExecutor(max_workers=trace_workers(len(traced))) as pool:
         futs = {t["id"]: pool.submit(trace_fn, t, ts) for t in traced}
         try:
@@ -1016,15 +1132,16 @@ def route_segments(traces):
     for ts, key in traces:
         if key != last:         # most rounds repeat the last path: only a different one is looked at
             p, last = split_path(key), key
-            if segs and same_path(known[segs[-1]["route"]], p):
+            if segs and same_route(known[segs[-1]["route"]], p):
                 i = segs[-1]["route"]
             else:
-                i = next((k for k, q in enumerate(known) if same_path(q, p)), None)
+                i = next((k for k, q in enumerate(known) if same_route(q, p)), None)
                 if i is None:
                     known.append(p)
                     i = len(known) - 1
                 segs.append({"route": i, "from": ts, "to": ts})
-            known[i] = [a if a is not None else b for a, b in zip(known[i], p)]
+            if fuller(known[i], p):      # a partial trace never overwrites a fuller one of the same route
+                known[i] = p
         segs[-1]["to"] = ts
     for a, b in zip(segs, segs[1:]):
         a["end"] = b["from"]
@@ -1148,8 +1265,12 @@ def clean_hops(hops):
             raise ValueError("bad hop address")
         if asn is not None and not (isinstance(asn, str) and ASN_RE.fullmatch(asn)):
             raise ValueError("bad AS")
+        if ip is not None:
+            ipaddress.ip_address(ip)         # IP_RE lets "....": only a real address (ValueError) may be stored
         out.append({"ttl": _int(h.get("ttl"), 1, 64), "ip": ip, "asn": asn, "loss": _num(h.get("loss"), 0, 100, True),
                     **{k: _num(h.get(k), 0, 60000) for k in ("avg", "best", "wrst", "sd")}})
+    if len({h["ttl"] for h in out}) != len(out):
+        raise ValueError("two hops share a ttl")         # position is the hop's TTL in path_of: a repeat would mix routes
     return out
 
 
@@ -1188,8 +1309,9 @@ def clean_round(p, ids, now):
 
 
 def agent_view(t):
-    """What an agent needs to know about a target."""
-    return {k: t[k] for k in ("id", "host", "probe", "port", "lookup")}
+    """What an agent needs to know about a target. An agent that predates `family` ignores it and probes over IPv4."""
+    view = {k: t[k] for k in ("id", "host", "probe", "port", "lookup")}
+    return {**view, "family": 6} if t.get("family") == 6 else view
 
 
 def agent_targets(got):
@@ -1805,7 +1927,9 @@ def trace_detail(db, src, tid, ts, vs):
             return None
         when, hops = tss[n], hops_at(db, src, tid, tss[n])
         r = segs[seg_at(when)]["route"]
-        return {"ts": when, "hops": hops, "route": r, "label": label(r), "origin": loss_origin(hops)}
+        row = db.execute("SELECT loss FROM ping WHERE source=? AND target=? AND ts=?", (src, tid, when)).fetchone()
+        origin = None if row and row[0] == 0 else loss_origin(hops)     # no ping loss that round: nothing to blame
+        return {"ts": when, "hops": hops, "route": r, "label": label(r), "origin": origin}
 
     cur, prev = side(i), side(j)
     asns = sorted({h.get("asn") for s in (cur, prev) if s for h in s["hops"] if h.get("asn")})
@@ -1843,9 +1967,10 @@ def status_events(points):
     return out
 
 
-def hop_info(db, hops):
-    """The hop to blame: where real loss starts, else the last that answers when the trace ends in silence."""
-    origin = loss_origin(hops)
+def hop_info(db, hops, loss=None):
+    """The hop to blame: where real loss starts, else the last that answers when the trace ends in silence. `loss`:
+    the round's ping loss; with none measured, a trace's own loss (a router that rate-limits ICMP) blames nobody."""
+    origin = loss_origin(hops) if loss != 0 else None
     answered = [h for h in hops if h["ip"]]
     if origin is not None:
         h, why = next(h for h in hops if h["ttl"] == origin), "loss"
@@ -2565,6 +2690,8 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(body)
             with EDIT_LOCK:
                 new = edit_targets(self.targets, d.get("op"), d)
+                for t in new:       # the whole list must load again before anything is written: no 500 after the write
+                    target_from({k: address(t) if k == "address" else t[k] for k in EDITABLE}, t["id"], strict=False)
                 save_json_targets(CONFIG["edited"], new, self.agents)
                 apply_config(CONFIG["args"], load_config(CONFIG["args"]))
         except (ValueError, AttributeError, TypeError) as e:
@@ -2853,25 +2980,31 @@ def demo_db(configured):
 CONFIG = {"stamp": None, "files": [], "source": "demo", "edited": None, "args": None}
 
 
-def apply_config(a, cfg):
+def apply_config(a, cfg, seen=None):
+    """`seen`: the stamp taken before the config was read, when the files are the same ones (see maybe_reload)."""
     global STEP, PINGS
     STEP, PINGS = cfg["step"], cfg["pings"]
     Handler.targets, Handler.agents, Handler.sources = cfg["targets"], cfg["agents"], [a.name, *cfg["agents"]]
-    CONFIG.update(files=cfg["files"], stamp=stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"], args=a)
+    CONFIG.update(files=cfg["files"], stamp=seen or stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"],
+                  args=a)
     BOARD_CACHE.clear()
 
 
 def maybe_reload(a):
-    """Re-read the config when any file it came from changed; a broken edit keeps the last good config."""
-    if stamp(CONFIG["files"]) == CONFIG["stamp"]:
-        return
-    try:
-        cfg = load_config(a)
-    except SystemExit as e:
-        CONFIG["stamp"] = stamp(CONFIG["files"])     # do not retry the same broken edit every round
-        log(f"config not reloaded, keeping the last one: {e}")
-        return
-    apply_config(a, cfg)
+    """Re-read the config when any file it came from changed; a broken edit keeps the last good config. Under
+    EDIT_LOCK, so a page edit cannot land between the read and the stamp; the stamp is taken before the read,
+    so a change made while reading is seen by the next round."""
+    with EDIT_LOCK:
+        before = stamp(CONFIG["files"])
+        if before == CONFIG["stamp"]:
+            return
+        try:
+            cfg = load_config(a)
+        except (SystemExit, Exception) as e:       # any failure keeps the last good config running
+            CONFIG["stamp"] = before                 # do not retry the same broken edit every round
+            log(f"config not reloaded, keeping the last one: {e}")
+            return
+        apply_config(a, cfg, before if cfg["files"] == CONFIG["files"] else None)
     log(f"config reloaded: {len(cfg['targets'])} targets, agents {', '.join(cfg['agents']) or 'none'}")
 
 
