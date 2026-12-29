@@ -634,6 +634,190 @@ with sync_playwright() as p:
     b.close()
 
 
+# ---------- the ISP evidence export (7): private addresses, reverse names and a site's own address leave every output;
+# the dialog keeps the data it opened with; both languages; a phone; no console or CSP error ----------
+import struct  # noqa: E402
+
+EXPORT_PRIVATE = ["10.20.30.40", "gw-lan.corp.internal", "172.20.1.9", "vpn.office.example", "198.51.100.77",
+                  "198-51-100-77", "customer.example", "Room 4B", "Rua Secreta", "Ana's desk", "192.168.1.1", "100.64.0.1"]
+EXPORT_KEPT = ["203.0.113.50", "edge.isp.example", "198.51.100.44", "ae9.transit.example"]
+
+
+def export_trace(body):
+    # a traceroute with private hops and names, a hop at a site's own public address, and a public hop that must stay
+    cur = body.get("cur")
+    if not cur:
+        return body
+    plant = {1: ("10.20.30.40", "gw-lan.corp.internal"), 2: ("172.20.1.9", "vpn.office.example"),
+             3: ("198.51.100.77", "198-51-100-77.customer.example"), 4: ("203.0.113.50", "edge.isp.example"),
+             5: ("198.51.100.44", "ae9.transit.example")}
+    for i, (ip, ptr) in plant.items():
+        if i < len(cur["hops"]):
+            cur["hops"][i] = {**cur["hops"][i], "ip": ip, "ptr": ptr}
+            body.setdefault("ptr_names", {})[ip] = ptr
+    return body
+
+
+def export_board(body):
+    # the site 'local' has a public address, a place and a note with names in it
+    for s in body.get("sources", []):
+        if s["name"] == "local":
+            s.update(ip="198.51.100.77", place="Room 4B, Rua Secreta", note="Ana's desk")
+    return body
+
+
+def answered(change):
+    def handle(route):
+        resp = route.fetch()
+        route.fulfill(response=resp, json=change(resp.json()))
+    return handle
+
+
+EXPORT_LANG = "localStorage.setItem('lang','en');localStorage.setItem('theme','dark');localStorage.setItem('src','all');localStorage.setItem('view','heat')"
+SPY = """window.__drawn = []; const ft = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function (s, ...a) { __drawn.push(String(s)); return ft.call(this, s, ...a); };
+window.__printed = 0; window.print = () => { __printed++; };
+null;"""
+EXPORT_PAGE = "/#/t/internet-cloudflare-dns"
+
+
+def open_export(page):
+    page.evaluate(SPY)
+    page.click("#xbtn")
+    page.wait_for_function("$('#xdlg').open && $('#xmd').value.length > 0")
+
+
+def download(page, selector):
+    with page.expect_download() as d:
+        page.click(selector)
+    dl = d.value
+    return dl.suggested_filename, open(dl.path(), "rb").read()
+
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    errors = []
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True, accept_downloads=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg.add_init_script(SLOW + f"if (!sessionStorage.getItem('x7')) {{ sessionStorage.setItem('x7', '1'); {EXPORT_LANG}; }}")
+    pg.route("**/api/trace*", answered(export_trace))
+    pg.route("**/api/board*", answered(export_board))
+    pg.goto(URL + EXPORT_PAGE)
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#xbtn')")
+    pg.wait_for_timeout(300)
+    check("export: the button is there, enabled once a traceroute shows", pg.evaluate("!document.querySelector('#xbtn').disabled"))
+
+    open_export(pg)
+    md = pg.input_value("#xmd")
+    check("export: the dialog is open and holds the Markdown", pg.evaluate("$('#xdlg').open") and md.startswith("# "), md[:40])
+    csv_name, csv = download(pg, "[data-x=csv]")
+    json_name, js = download(pg, "[data-x=json]")
+    png_name, png = download(pg, "[data-x=png]")
+    md_name, mdf = download(pg, "[data-x=md]")
+    pg.click("[data-x=print]")
+    report = pg.evaluate("document.querySelector('#report').innerHTML")
+    drawn = " ".join(pg.evaluate("__drawn"))
+    check("export: window.print() is called with the report built", pg.evaluate("__printed") == 1 and "private hop" in report)
+    names = " ".join([csv_name, json_name, png_name, md_name])
+    for where, text in (("Markdown", md), ("CSV", csv.decode("utf-8")), ("JSON", js.decode("utf-8")), ("print report", report),
+                        ("file names", names), ("text drawn on the card", drawn)):
+        leaked = [s for s in EXPORT_PRIVATE if s in text]
+        check(f"private removed: none in the {where}", not leaked, leaked)
+    check("public addresses and their names stay, in the Markdown and the JSON", all(x in md and x in js.decode("utf-8") for x in EXPORT_KEPT),
+          [x for x in EXPORT_KEPT if x not in md])
+    check("a private hop reads 'private hop', a site's own address 'address hidden'", "private hop" in md and "address hidden" in md)
+    check("the file names are smoketrace-<name>-<time>.<ext>", all(n.startswith("smoketrace-") and n.endswith(e) for n, e in
+          ((csv_name, ".csv"), (json_name, ".json"), (png_name, ".png"), (md_name, ".md"))), names)
+    check("the PNG is non-empty and 2400x1350", png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 5000 and struct.unpack(">II", png[16:24]) == (2400, 1350),
+          len(png))
+    check("the CSV has a header and the points", csv.decode("utf-8").startswith("time_utc,median_ms") and csv.count(b"\n") > 100)
+    check("the JSON is the model, with the switch on", '"privacy": true' in js.decode("utf-8"))
+
+    # the ticket goes into the Markdown and the report
+    pg.fill("#xticket", "CIRC-4471")
+    check("ticket: the number is in the Markdown", "CIRC-4471" in pg.input_value("#xmd"))
+    pg.click("[data-x=print]")
+    check("ticket: the number is in the printed report", "CIRC-4471" in pg.evaluate("document.querySelector('#report').innerHTML"))
+
+    # switched off: the private addresses come back, and the dialog says so
+    pg.uncheck("#xpriv")
+    md_off = pg.input_value("#xmd")
+    check("switch off: the private addresses and the site's address are shown", all(s in md_off for s in ("10.20.30.40", "198.51.100.77", "Room 4B")))
+    check("switch off: the note says what will show", "Off: this shows private addresses" in pg.text_content("#xnote"))
+    pg.check("#xpriv")
+    check("switch on again: they leave the Markdown again", not any(s in pg.input_value("#xmd") for s in EXPORT_PRIVATE))
+
+    # the snapshot: the 60 s refresh changes the page, not what the dialog holds
+    before = pg.input_value("#xmd")
+    pg.evaluate("S.trace.cur.hops.forEach(h => { h.ip = '9.9.9.9'; }); S.det.target.name = 'CHANGED'; renderTrace(); renderDetail()")
+    check("snapshot: a change on the page does not change the open dialog", pg.input_value("#xmd") == before and "CHANGED" not in pg.text_content("#xdlgT"))
+
+    # Escape closes the dialog and only that; focus goes back to the button
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(150)
+    r = pg.evaluate("[$('#xdlg').open, S.id, document.activeElement && document.activeElement.id]")
+    check("export: Escape closes the dialog, stays on the target, focus on Export", r == [False, "internet-cloudflare-dns", "xbtn"], r)
+
+    # leaving the target closes it too
+    open_export(pg)
+    pg.evaluate("location.hash = '#/'")
+    pg.wait_for_function("!S.id")
+    check("export: going to the overview closes the dialog", pg.evaluate("$('#xdlg').open") is False)
+
+    # the strict Content-Security-Policy, as a browser enforces it: nothing the export does is refused
+    strict, refused = b.new_page(viewport={"width": 1440, "height": 900}), []
+    strict.on("console", lambda m: m.type == "error" and refused.append(m.text))
+    strict.on("pageerror", lambda e: refused.append(str(e)))
+    strict.add_init_script(f"if (!sessionStorage.getItem('x8')) {{ sessionStorage.setItem('x8', '1'); {EXPORT_LANG}; }}")
+    strict.goto(URL + EXPORT_PAGE)
+    strict.wait_for_selector("#xbtn")                 # waits by selector: a string expression would be refused by the policy
+    strict.wait_for_timeout(600)
+    strict.click("#xbtn")
+    strict.wait_for_selector("#xdlg[open] #xmd")
+    strict.wait_for_timeout(300)
+    with strict.expect_download() as d:
+        strict.click("[data-x=png]")
+    check("export under the page's own policy: the PNG downloads", d.value.suggested_filename.endswith(".png"))
+    strict.click("[data-x=copy]")
+    strict.wait_for_timeout(200)
+    strict.close()
+    check("export under the page's own policy: no refused script, image or download", refused == [], refused)
+
+    # Portuguese: the words of the button and the dialog
+    ctx.close()
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + "if (!sessionStorage.getItem('x9')) { sessionStorage.setItem('x9', '1'); localStorage.setItem('lang','pt'); localStorage.setItem('theme','light'); localStorage.setItem('src','all'); }")
+    pg.goto(URL + EXPORT_PAGE)
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#xbtn')")
+    check("Portuguese: the button says Exportar", pg.text_content("#xbtn") == "Exportar")
+    pg.click("#xbtn")
+    pg.wait_for_function("$('#xmd').value.length > 0")
+    check("Portuguese: the dialog and the Markdown are in Portuguese",
+          pg.text_content("#xdlgT").startswith("Exportar:") and "Período" in pg.input_value("#xmd") and "Remover endereços" in pg.text_content("#xdlg"))
+    pg.keyboard.press("Escape")
+    ctx.close()
+
+    # a phone: the dialog fits the width, the page does not scroll sideways
+    phone = b.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=2, bypass_csp=True)
+    pg = phone.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + "if (!sessionStorage.getItem('xa')) { sessionStorage.setItem('xa', '1'); localStorage.setItem('lang','en'); localStorage.setItem('theme','dark'); localStorage.setItem('src','all'); }")
+    pg.goto(URL + EXPORT_PAGE)
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#xbtn')")
+    pg.click("#xbtn")
+    pg.wait_for_function("$('#xmd').value.length > 0")
+    pg.wait_for_timeout(200)
+    r = pg.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth, Math.round($('#xdlg').getBoundingClientRect().right)]")
+    check("phone 390 px: the export fits, no sideways scroll", r[0] <= r[1] and r[2] <= 390, r)
+    phone.close()
+
+    check("export: no page errors or console errors", not errors, errors[-5:])
+    b.close()
+
 # ---------- the targets page: its own server on a temporary targets.ini, with a password ----------
 import argparse  # noqa: E402
 import json  # noqa: E402
