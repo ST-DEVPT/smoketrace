@@ -1408,6 +1408,46 @@ def test_backlogs_hold_each_round_as_the_bytes_it_is_sent_as():
         st.every_round = orig
 
 
+def test_a_pull_agents_first_round_waits_for_its_targets():
+    """A pull agent has no targets until the server first asks. Its first round waits for them rather than giving the
+    step away: it is probed as soon as they come, and the server gets it on its next pull."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    ticks, orig = [], st.every_round
+    st.every_round = lambda fn: ticks.append(fn)
+
+    def ask():
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/agent/pull", headers={
+            "Authorization": "Bearer pull-" + TOKEN, "Content-Type": "application/json"},
+            data=json.dumps({**st.steps(), "ack": 0, "targets": [st.agent_view(target("t"))]}).encode())
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read())
+    try:
+        threading.Thread(target=st.run_listener, daemon=True,
+                         args=(f"127.0.0.1:{port}", "pull-" + TOKEN,
+                               lambda targets, ts: {t["id"]: [7.0] * 20 for t in targets},
+                               lambda t, ts: [hop(1, "10.0.0.9")])).start()
+        for _ in range(50):
+            if ticks:
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+        ts = int(time.time()) // st.STEP * st.STEP + st.STEP     # a step ahead: the wait then lasts minutes, not seconds
+        first = threading.Thread(target=ticks[0], args=(ts,), daemon=True)
+        first.start()
+        first.join(0.3)
+        assert first.is_alive(), "the first round did not wait for its targets"
+        ask()                                                   # the server asks: the targets come
+        first.join(5)
+        assert not first.is_alive()
+        rounds = ask()["rounds"]
+        assert [r["ts"] for r in rounds] == [ts], rounds
+    finally:
+        st.every_round = orig
+
+
 def test_outbound_never_follows_a_redirect():
     """A redirected POST or token request is an error, never a second request to the place it points at."""
     seen = []

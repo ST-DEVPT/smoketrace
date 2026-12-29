@@ -1804,7 +1804,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
     """Pull mode: the server comes to us each round with our targets and takes the rounds we have."""
     host, _, port = listen.rpartition(":")
     state = {"targets": [], "backlog": deque(maxlen=AGENT_BACKLOG), "lossy": Lossy(), "ip": None}
-    lock = threading.Lock()
+    lock, got_targets = threading.Lock(), threading.Event()
 
     class Pull(BaseHTTPRequestHandler):
         timeout = 30            # a silent server does not hold a thread
@@ -1821,6 +1821,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
                 body = json.loads(read_body(self.rfile, min(max(size, 0), MAX_PUSH)))
                 with lock:
                     state["targets"] = agent_targets(body["targets"])
+                    got_targets.set()
                     take_steps(body)
                     ack = _int(body.get("ack") or 0, 0, 2 ** 40)
                     while state["backlog"] and state["backlog"][0][0] <= ack:
@@ -1849,6 +1850,9 @@ def run_listener(listen, token, ping_fn, trace_fn):
             pass
 
     def one(ts):
+        # until the server has asked, there are no targets: the first round waits for them (up to the step's end)
+        # instead of giving its step away
+        got_targets.wait(max(0, ts + STEP - time.time() - 1))
         state["ip"] = my_ip()
         with lock:
             targets = list(state["targets"])
