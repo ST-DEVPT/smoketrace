@@ -2934,7 +2934,9 @@ class Alerter:
                     raise
                 try:
                     wait = float(e.headers.get("Retry-After") or 5)
-                except ValueError:          # an HTTP date: not worth parsing here
+                    if wait != wait:        # nan: float() takes it, sleep() does not
+                        raise ValueError
+                except ValueError:          # an HTTP date, or nan: not worth parsing here
                     wait = 5.0
                 time.sleep(min(max(wait, 0), 60))
 

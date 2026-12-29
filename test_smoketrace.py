@@ -2711,6 +2711,33 @@ def test_source_alerts_keep_their_state_in_the_table():
         assert [e["title"] for e in after] == ["Agent porto is back"]
 
 
+# verifier 4E: an alert is sent only after its state commits, a Retry-After of nan is retried, a stop waits for a send
+def test_a_retry_after_that_is_not_a_number_is_retried():
+    got = []
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if len(got) == 1:
+                self.send_response(429)
+                self.send_header("Retry-After", "nan")      # float() takes it; time.sleep() does not
+                self.end_headers()
+                return
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    sink, base = serve(Sink)
+    try:
+        st.Alerter.post(base + "/hook", b"{}", {})
+        assert len(got) == 2, got
+    finally:
+        sink.shutdown()
+        sink.server_close()
+
+
 def test_status_event_blames_no_hop_when_the_round_lost_no_ping():
     hops = [hop(1, "10.0.0.1"), hop(2, "198.51.100.1", 80.0), hop(3, "10.0.0.9", 80.0)]   # 2 and 3 rate-limit mtr only
     with tempfile.TemporaryDirectory() as d:
