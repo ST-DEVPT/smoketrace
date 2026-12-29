@@ -609,8 +609,13 @@ def fping_timeout(n_hosts):
 def fping(hosts):
     # Same flags as SmokePing's FPing probe; one fping call covers every ICMP target.
     hosts = sorted(set(hosts))
-    r = run(["fping", "-C", str(PINGS), "-q", "-B1", "-r1", "-i10", *hosts], fping_timeout(len(hosts)))
-    return parse_fping(r.stderr)   # exit code 1/2 just means some host was unreachable
+    r = run(["fping", "-C", str(PINGS), "-q", "-B1", "-r1", "-i10", "--", *hosts], fping_timeout(len(hosts)))
+    out = parse_fping(r.stderr)
+    # 0: all answered; 1: some host did not answer; 2: some name did not resolve (both still print their rows).
+    # Anything else, or 1 with no rows, is fping failing to run (no raw socket, no network): not "down".
+    if r.returncode not in (0, 1, 2) or (r.returncode == 1 and not out):
+        raise RuntimeError(r.stderr.strip()[-300:] or f"fping exit {r.returncode}")
+    return out
 
 
 def spaced(n, fn):
@@ -670,8 +675,13 @@ def real_ping(targets, _ts):
         futs = {t["id"]: pool.submit(tcp_ping if t["probe"] == "tcp" else dns_ping, t)
                 for t in targets if t["probe"] != "icmp"}
         if icmp:
-            by_host = fping([t["host"] for t in icmp])
-            out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in icmp})
+            try:
+                by_host = fping([t["host"] for t in icmp])
+                out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in icmp})
+            except RuntimeError as e:      # the TCP and DNS numbers of this round still count
+                log(f"fping failed: {e}")
+                if not futs:
+                    raise
         for tid, f in futs.items():
             try:
                 out[tid] = f.result()
@@ -704,7 +714,7 @@ def mtr_command(t):
         # TCP to port 53: a UDP probe gets no answer from a DNS server (the port is open, the payload is not
         # a query), so the trace would end in silence; every DNS server must answer on TCP 53 too (RFC 7766)
         cmd += ["-T", "-P", "53"]
-    return cmd + [t["host"]]
+    return cmd + ["--", t["host"]]
 
 
 def mtr(t, _ts):

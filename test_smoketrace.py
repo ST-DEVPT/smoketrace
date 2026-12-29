@@ -260,6 +260,28 @@ def test_the_site_name_all_is_refused():
     assert st.NAME_RE.fullmatch("all_lisboa") and not st.NAME_RE.fullmatch("all")
 
 
+def test_fping_that_cannot_run_is_a_gap_not_down():
+    real_run = st.run
+    st.PINGS = 2
+    try:
+        icmp, tcp = target("ping", "10.0.0.9"), target("tcp", "127.0.0.1", probe="tcp", port=9)
+        cannot = subprocess.CompletedProcess(["fping"], 4, "", "can't create socket (Operation not permitted)")
+        st.run = lambda cmd, timeout: cannot
+        got = st.real_ping([icmp, tcp], 0)
+        assert "ping" not in got and got["tcp"] == [None, None], got    # no ICMP numbers, the TCP ones survive
+        try:
+            st.real_ping([icmp], 0)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("an ICMP-only round that could not run gave numbers")
+        st.run = lambda cmd, timeout: subprocess.CompletedProcess(cmd, 2, "", "10.0.0.9 : - -\n")   # a name not resolved
+        assert st.real_ping([icmp], 0) == {"ping": [None, None]}                  # a real answer: down, not a gap
+    finally:
+        st.run = real_run
+        st.PINGS = st.DEFAULT_PINGS
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)
@@ -401,10 +423,10 @@ def test_hosts_and_mtr_commands():
             continue
         raise AssertionError(bad)
     st.ASN_LOOKUP = True
-    assert st.mtr_command(target("a", "1.1.1.1")) == ["mtr", "--json", "-n", "-c", "10", "-z", "1.1.1.1"]
-    assert st.mtr_command(target("b", "h", probe="tcp", port=443))[-4:] == ["-T", "-P", "443", "h"]
+    assert st.mtr_command(target("a", "1.1.1.1")) == ["mtr", "--json", "-n", "-c", "10", "-z", "--", "1.1.1.1"]
+    assert st.mtr_command(target("b", "h", probe="tcp", port=443))[-5:] == ["-T", "-P", "443", "--", "h"]
     cmd = st.mtr_command(target("c", "9.9.9.9", probe="dns", lookup="example.org"))
-    assert cmd[-4:] == ["-T", "-P", "53", "9.9.9.9"]
+    assert cmd[-5:] == ["-T", "-P", "53", "--", "9.9.9.9"]
 
 
 def test_route_segments():
