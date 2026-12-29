@@ -43,7 +43,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from collections import deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -68,7 +68,7 @@ MAX_POINTS = 600            # chart points per request; longer ranges are bucket
 RANGES = (3 * 3600, 86400, 7 * 86400, RETENTION_DAYS * 86400)
 AGENT_BACKLOG = 288         # rounds an agent keeps while the server is unreachable (one day)
 PULL_BATCH = 24             # rounds per pull; the server pulls again while an agent has more
-MAX_PUSH = 1 << 20          # bytes per pushed round
+MAX_PUSH = 8 << 20          # bytes per pushed round (a round is about 1 MB; 8 MB leaves room for a long trace)
 ALERT_ROUNDS = 2            # a new status or route must hold this many rounds before it is alerted
 SESSION_DAYS = 30
 PROBES = ("icmp", "tcp", "dns")
@@ -295,6 +295,8 @@ def parse_agents(spec, local):
             raise SystemExit(f"AGENTS: {name!r} must be a name of letters, digits, _ and - other than {local!r}")
         if len(token) < 16:
             raise SystemExit(f"AGENTS: the token for {name!r} must be at least 16 characters")
+        if token.startswith("paste-"):
+            raise SystemExit(f"AGENTS: the token for {name!r} is the sample from the example files: make your own")
         if url and not url.startswith(("http://", "https://")):
             raise SystemExit(f"AGENTS: the address of {name!r} must start with http:// or https://")
         agents[name] = {"token": token, "url": url or None}
@@ -1020,12 +1022,54 @@ def newer(v, than=None):
     return bool(isinstance(v, str) and VERSION_RE.fullmatch(v)) and vtuple(v) > vtuple(than or VERSION)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error for everything that carries a token or posts: urllib would follow it, copy the
+    Authorization header to the new host, and turn a POST into a GET. The caller logs where it pointed."""
+    def redirect_request(self, *_):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+HTTP_TOTAL = 60             # seconds one answer may take in all: a socket timeout is per read, a trickle never ends
+
+
+def read_json(r, limit):
+    """The whole answer as JSON, at most `limit` bytes and HTTP_TOTAL seconds."""
+    deadline, out = time.monotonic() + HTTP_TOTAL, bytearray()
+    while chunk := r.read1(65536):
+        out += chunk
+        if len(out) > limit:
+            raise ValueError("answer too large")
+        if time.monotonic() > deadline:
+            raise TimeoutError("answer too slow")
+    return json.loads(out)
+
+
+def read_body(rfile, size, total=HTTP_TOTAL):
+    """`size` bytes of a request, within `total` seconds: a socket timeout is per read, so a trickle never ends."""
+    deadline, out = time.monotonic() + total, bytearray()
+    while len(out) < size:
+        chunk = rfile.read1(min(65536, size - len(out)))
+        if not chunk:
+            break
+        out += chunk
+        if time.monotonic() > deadline:
+            raise TimeoutError("request body too slow")
+    return bytes(out)
+
+
+def redirected(e, server):
+    """A server that redirects is not followed: say where it points, so its address can be put in SERVER."""
+    if 300 <= e.code < 400:
+        log(f"{server} answered {e.code} with a redirect to {e.headers.get('Location')}: put that address in SERVER")
+
+
 def fetch_latest():
     """The newest published release (drafts and pre-releases are not "latest"): {version, url}."""
     req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
                                  headers={"User-Agent": f"smoketrace/{VERSION}", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=15) as r:
-        d = json.load(r)
+        d = read_json(r, 1 << 20)
     v = str(d.get("tag_name", "")).removeprefix("v")
     if not VERSION_RE.fullmatch(v):
         raise ValueError(f"tag {d.get('tag_name')!r} is not a version")
@@ -1080,13 +1124,11 @@ def request_update():
         headers["Authorization"] = f"Bearer {UPDATE_TOKEN}"
     req = urllib.request.Request(UPDATE_URL, data=b"{}", headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=UPDATE_WAIT) as r:
+        with OPENER.open(req, timeout=UPDATE_WAIT) as r:
             return True, f"the updater answered {r.status}"
     except urllib.error.HTTPError as e:
         return False, f"the updater answered {e.code} {e.reason}"
-    except urllib.error.URLError as e:
-        if isinstance(e.reason, (TimeoutError, ConnectionResetError)):
-            return True, "asked; no answer yet"
+    except urllib.error.URLError as e:      # urllib wraps a failed connect in this: the request never went out
         return False, f"cannot reach the updater: {e.reason}"
     except (TimeoutError, ConnectionResetError, http.client.RemoteDisconnected):
         return True, "asked; no answer yet"
@@ -1689,8 +1731,12 @@ def run_agent(server, token, ping_fn, trace_fn):
         req = urllib.request.Request(server + path, data=body and json.dumps(body).encode(),
                                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                                               "User-Agent": f"smoketrace-agent/{VERSION}"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        try:
+            with OPENER.open(req, timeout=30) as r:
+                return read_json(r, 8 << 20)
+        except urllib.error.HTTPError as e:
+            redirected(e, server)
+            raise
 
     backlog = deque(maxlen=AGENT_BACKLOG)   # ponytail: in memory, lost on restart; a file if that ever matters
     targets, lossy, told = [], Lossy(), {}
@@ -1736,6 +1782,8 @@ def run_listener(listen, token, ping_fn, trace_fn):
     lock = threading.Lock()
 
     class Pull(BaseHTTPRequestHandler):
+        timeout = 30            # a silent server does not hold a thread
+
         def do_GET(self):
             self.reply(200, b"ok") if self.path == "/livez" else self.reply(404, b"not found")
 
@@ -1745,7 +1793,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
                 return self.reply(401, b'{"error":"bad token"}')
             try:
                 size = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(min(max(size, 0), MAX_PUSH)))
+                body = json.loads(read_body(self.rfile, min(max(size, 0), MAX_PUSH)))
                 with lock:
                     state["targets"] = agent_targets(body["targets"])
                     take_steps(body)
@@ -1780,7 +1828,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
 
     threading.Thread(target=every_round, args=(one,), daemon=True).start()
     log(f"smoketrace agent: waiting for the server on {listen}")
-    ThreadingHTTPServer((host or "0.0.0.0", int(port)), Pull).serve_forever()
+    Server((host or "0.0.0.0", int(port)), Pull).serve_forever()
 
 
 PULL_ACK = {}
@@ -1796,9 +1844,13 @@ def pull_agent(path, name, agent):
                                      headers={"Authorization": f"Bearer {agent['token']}",
                                               "Content-Type": "application/json", "User-Agent": "smoketrace"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                got = json.load(r)
+            with OPENER.open(req, timeout=30) as r:
+                got = read_json(r, 64 << 20)
             rounds = got["rounds"]
+        except urllib.error.HTTPError as e:
+            redirected(e, agent["url"])
+            log(f"cannot pull from {name} ({agent['url']}): {e}")
+            return
         except Exception as e:
             log(f"cannot pull from {name} ({agent['url']}): {e}")
             return
@@ -2367,7 +2419,7 @@ class Alerter:
     @staticmethod
     def post(url, data, headers):
         req = urllib.request.Request(url, data=data, headers={"User-Agent": "smoketrace", **headers})
-        urllib.request.urlopen(req, timeout=10).close()
+        OPENER.open(req, timeout=10).close()
 
     def to_discord(self, ev):
         color = LEVEL[ev["level"]][0]
@@ -2401,23 +2453,92 @@ FONTS = {"/fonts/archivo.woff2": "archivo.woff2", "/fonts/plex-mono-400.woff2": 
 
 # ---------- sign-in ----------
 
-LOGIN_FAIL = {"at": 0.0}    # when a wrong password last came in: guesses go one a second, whoever sends them
+LOGIN_FAIL = OrderedDict()  # address -> (wrong passwords, blocked until): the last LOGIN_ADDRESSES addresses only
+LOGIN_ADDRESSES = 4096
 LOGIN_LOCK = threading.Lock()
+TRUSTED_NETS = tuple(ipaddress.ip_network(x) for x in ("127.0.0.1/32", "::1/128"))   # TRUSTED_PROXIES, set by main()
+PROXY_HINT = [False]        # logged once: a proxy that is not trusted sends X-Forwarded-For
+SESSION_SALT = os.urandom(32)   # main() replaces it with the key kept in the database (load_sessions)
+REVOKED = {}                    # jti -> expiry, for sessions signed out: they are refused until they would expire
+SESSION_RE = re.compile(r"([0-9]{1,12})\.([0-9a-f]{32})\.[0-9a-f]{64}")
 
-def session_value(expiry):
-    sig = hmac.new(PASSWORD.encode(), str(expiry).encode(), hashlib.sha256).hexdigest()
-    return f"{expiry}.{sig}"
+
+@functools.lru_cache(maxsize=4)
+def session_key(password, salt):
+    """The signing key: scrypt of PASSWORD with the random key from the database, so a copied cookie cannot be
+    checked for the password offline. Without scrypt in this Python, an HMAC of the same inputs."""
+    if hasattr(hashlib, "scrypt"):
+        return hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    return hmac.new(salt, password.encode(), hashlib.sha256).digest()
+
+
+def session_value(expiry, jti=None):
+    head = f"{expiry}.{jti or os.urandom(16).hex()}"
+    return head + "." + hmac.new(session_key(PASSWORD, SESSION_SALT), head.encode(), hashlib.sha256).hexdigest()
+
+
+def session_claims(cookie_header):
+    """(expiry, jti) of a session cookie whose signature checks out, else None."""
+    if not PASSWORD:
+        return None
+    try:
+        morsel = SimpleCookie(cookie_header or "").get("smoketrace")
+    except Exception:       # http.cookies.CookieError on a malformed header
+        return None
+    m = morsel and SESSION_RE.fullmatch(morsel.value)
+    if m and hmac.compare_digest(session_value(int(m[1]), m[2]), morsel.value):
+        return int(m[1]), m[2]
+    return None
+
+
+def login_key(ip):
+    """What a guesser is counted as: one address, or an IPv6 /64, which is one customer's network."""
+    a = ipaddress.ip_address(ip)
+    return str(ipaddress.ip_network(f"{a}/64", strict=False)) if a.version == 6 else str(a)
+
+
+def login_block(n, flat=False):
+    """Seconds a sign-in is refused after the n-th wrong password: one for the first five, then doubling to 30.
+    flat: a private-network peer that is no trusted proxy (a Docker-bridge proxy puts every user behind one such
+    address): one second, so one household is not locked out by the others' typos."""
+    return 1 if flat else min(30, 2 ** max(0, n - 5))
+
+
+def trusted(ip, nets=None):
+    a = ipaddress.ip_address(ip)
+    return any(a in n for n in (TRUSTED_NETS if nets is None else nets))
 
 
 def signed_in(cookie_header):
     if not PASSWORD:
         return True
-    try:
-        morsel = SimpleCookie(cookie_header or "").get("smoketrace")
-    except Exception:       # http.cookies.CookieError on a malformed header
-        return False
-    expiry = morsel.value.partition(".")[0] if morsel else ""
-    return expiry.isdigit() and int(expiry) > time.time() and hmac.compare_digest(session_value(int(expiry)), morsel.value)
+    claims = session_claims(cookie_header)
+    return bool(claims and claims[0] > time.time() and claims[1] not in REVOKED)
+
+
+def load_sessions(path):
+    """The session key (made once, kept in the database) and the sessions signed out until they expire."""
+    global SESSION_SALT
+    with db_open(path) as db:
+        db.execute("INSERT OR IGNORE INTO meta VALUES ('session_key', ?)", (os.urandom(32).hex(),))
+        SESSION_SALT = bytes.fromhex(db.execute("SELECT v FROM meta WHERE k='session_key'").fetchone()[0])
+        REVOKED.clear()
+        now = time.time()
+        for k, v in db.execute("SELECT k, v FROM meta WHERE k LIKE 'out:%'").fetchall():
+            if int(v) > now:
+                REVOKED[k[4:]] = int(v)
+            else:
+                db.execute("DELETE FROM meta WHERE k=?", (k,))
+
+
+def sign_out(path, cookie_header):
+    """Revoke the session of a cookie whose signature checks out (only then: nobody can fill the table)."""
+    claims = session_claims(cookie_header)
+    if claims:
+        expiry, jti = claims
+        REVOKED[jti] = expiry
+        with db_open(path) as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"out:{jti}", str(expiry)))
 
 
 LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -2453,10 +2574,62 @@ for(const k in T)document.getElementById(k).textContent=T[k];const e=document.qu
 
 # ---------- HTTP ----------
 
-# The page is one file with its script and styles inline, so those stay allowed; everything else is this server
-# only: a script that got in could not load more code, nor send what it reads anywhere else.
-CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+# The page is one file with its inline scripts and styles. Scripts are allowed by hash, so a script injected into the
+# page is refused; styles keep 'unsafe-inline' because the page sets some with style="" attributes. Everything else is
+# this server only: nothing could load more code, nor send what it reads anywhere else.
+CSP = ("default-src 'self'; script-src %SCRIPTS%; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
+VIEWER_SLOTS = threading.BoundedSemaphore(96)   # what viewers (and anything that is not an agent) may use
+PER_PEER = 32                                   # connections one address may hold, except a trusted proxy's
+PEER_COUNT, PEER_LOCK = Counter(), threading.Lock()
+
+
+class Server(ThreadingHTTPServer):
+    """A thread per request, but a bounded number: a request past the limit is closed at once, not queued for ever."""
+    request_queue_size = 64
+    slots = threading.BoundedSemaphore(128)
+
+    def process_request(self, request, address):
+        ip = address[0]
+        with PEER_LOCK:
+            if not trusted(ip) and PEER_COUNT[ip] >= PER_PEER:
+                return self.shutdown_request(request)
+            if not self.slots.acquire(blocking=False):
+                return self.shutdown_request(request)
+            PEER_COUNT[ip] += 1
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.release(ip)
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.release(address[0])
+
+    def release(self, ip):
+        with PEER_LOCK:
+            self.slots.release()
+            PEER_COUNT[ip] -= 1
+            if not PEER_COUNT[ip]:
+                del PEER_COUNT[ip]
+
+
+BODY_LIMIT = {"/login": 4096, "/api/targets": 65536, "/api/sites": 65536, "/api/update": 4096}   # bytes; a push: MAX_PUSH
+SIGNED_IN_POSTS = ("/api/targets", "/api/sites", "/api/update")
+
+
+@functools.lru_cache(maxsize=8)
+def csp(page):
+    """The header for these exact bytes: the hash of each inline script. Browsers hash after newlines are made LF."""
+    page = page.replace(b"\r\n", b"\n")
+    hashes = [f"'sha256-{base64.b64encode(hashlib.sha256(s).digest()).decode()}'"
+              for s in re.findall(rb"<script>(.*?)</script>", page, re.S)]
+    return CSP.replace("%SCRIPTS%", " ".join(hashes) or "'none'")
 
 
 @functools.lru_cache(maxsize=8)
@@ -2466,13 +2639,57 @@ def gzipped(body):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30            # seconds a socket may stay silent: one that sends nothing is closed
     db = None
     targets = []
     sources = ["local"]     # this probe first, then the agents
     agents = {}             # name -> {token, url}
     metrics_cache = (0, None, "")
 
+    def client_ip(self):
+        """The address of whoever is asking: the peer, or the client it passes along when the peer is trusted.
+        The leftmost X-Forwarded-For value is the one a client can forge, so the list is read from the right."""
+        ip = self.client_address[0]
+        hops = ",".join(self.headers.get_all("X-Forwarded-For") or []).split(",")
+        if hops[0].strip() and not trusted(ip) and PASSWORD and not PROXY_HINT[0]:
+            PROXY_HINT[0] = True
+            log(f"X-Forwarded-For from {ip}, which is not in TRUSTED_PROXIES: its clients count as one address; "
+                "add the proxy's address to TRUSTED_PROXIES")
+        for hop in reversed(hops):
+            if not trusted(ip):
+                break
+            try:
+                ip = str(ipaddress.ip_address(hop.strip()))
+            except ValueError:
+                break
+        return ip
+
+    def secure_proxy(self):
+        """X-Forwarded-Proto counts from a proxy only: loopback, a private network (a Docker bridge) or TRUSTED_PROXIES."""
+        ip = self.client_address[0]
+        a = ipaddress.ip_address(ip)
+        return (a.is_loopback or a.is_private or trusted(ip)) and self.headers.get("X-Forwarded-Proto") == "https"
+
     def do_GET(self):
+        self.admitted(self.answer_get)
+
+    def admitted(self, fn):
+        """Viewers share VIEWER_SLOTS; /livez and any request with an agent's token always get a thread."""
+        path = urlparse(self.path).path
+        if path == "/livez" or (path.startswith("/api/agent/") and self.agent()):
+            return fn()
+        if not VIEWER_SLOTS.acquire(blocking=False):
+            return self.refuse(503, b'{"error":"busy, try again"}', self.content_length())
+        try:
+            fn()
+        finally:
+            VIEWER_SLOTS.release()
+
+    def content_length(self):
+        length = self.headers.get("Content-Length") or ""
+        return int(length) if length.isdigit() else 0
+
+    def answer_get(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         now = int(time.time())
@@ -2483,8 +2700,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, (HERE / "fonts" / FONTS[u.path]).read_bytes(), "font/woff2", cache=True)
             if u.path == "/login":
                 return self.send(200, LOGIN_PAGE.replace("%ERROR%", "").encode(), "text/html; charset=utf-8")
-            if u.path == "/logout":
-                return self.redirect("/login", "smoketrace=; Max-Age=0; Path=/")
+            if u.path == "/logout":         # a link does not sign out (a crawler or a preview would): POST does
+                return self.redirect("/")
             if u.path == "/metrics":
                 return self.metrics(now)
             if u.path == "/api/agent/targets":
@@ -2541,6 +2758,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(500, b'{"error":"server error"}', "application/json")
 
     def do_POST(self):
+        self.admitted(self.answer_post)
+
+    def answer_post(self):
         try:
             self.post()
         except OSError:
@@ -2551,27 +2771,49 @@ class Handler(BaseHTTPRequestHandler):
 
     def post(self):
         path = urlparse(self.path).path
+        if path == "/logout":
+            sign_out(self.db, self.headers.get("Cookie"))
+            return self.redirect("/login", "smoketrace=; Max-Age=0; Path=/")
+        if path == "/login" and self.headers.get("Sec-Fetch-Site") == "cross-site":   # a page on another site
+            return self.send(403, b'{"error":"cross-site sign-in is refused"}', "application/json")
         try:
             size = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return self.send(400, b'{"error":"bad length"}', "application/json")
-        if not 0 < size <= MAX_PUSH:
-            return self.send(413, b'{"error":"too large"}', "application/json")
-        body = self.rfile.read(size)
+        limit = MAX_PUSH if path == "/api/agent/push" else BODY_LIMIT.get(path)
+        if limit is None:
+            return self.refuse(404, b'{"error":"not found"}', size)
+        # who is asking and how big the body is are settled before a byte of it is read
+        if path == "/api/agent/push" and not self.agent():
+            return self.refuse(401, b'{"error":"bad token"}', size)
+        if path in SIGNED_IN_POSTS and not signed_in(self.headers.get("Cookie")):
+            return self.refuse(401, b'{"error":"sign in"}', size)
+        if not 0 <= size <= limit or (size == 0 and path != "/api/update"):
+            return self.refuse(413, b'{"error":"too large"}', size)
+        body = read_body(self.rfile, size)
         if path == "/login" and PASSWORD:
             given = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
+            key = login_key(self.client_ip())
             with LOGIN_LOCK:    # check and mark at once: a burst of guesses all at the same moment is one guess
-                busy = time.time() - LOGIN_FAIL["at"] < 1     # a wrong password in the last second: no check
+                fails, until = LOGIN_FAIL.get(key, (0, 0.0))
+                busy = time.time() < until                     # this address is still blocked: no check
                 right = not busy and hmac.compare_digest(given.encode(), PASSWORD.encode())
-                if not busy and not right:
-                    LOGIN_FAIL["at"] = time.time()
+                if right:
+                    LOGIN_FAIL.pop(key, None)
+                elif not busy:
+                    peer = ipaddress.ip_address(self.client_address[0])
+                    flat = peer.is_private and not trusted(self.client_address[0])
+                    LOGIN_FAIL[key] = (fails + 1, time.time() + login_block(fails + 1, flat))
+                    LOGIN_FAIL.move_to_end(key)
+                    while len(LOGIN_FAIL) > LOGIN_ADDRESSES:
+                        LOGIN_FAIL.popitem(last=False)
             if busy:
                 page = LOGIN_PAGE.replace("%ERROR%", '<p class="err" role="alert" data-k="busy">Too many tries: '
                                                      'wait a second and try again.</p>')
                 return self.send(429, page.encode(), "text/html; charset=utf-8")
             if right:
                 expiry = int(time.time()) + SESSION_DAYS * 86400
-                secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+                secure = "; Secure" if self.secure_proxy() else ""
                 return self.redirect("/", f"smoketrace={session_value(expiry)}; Max-Age={SESSION_DAYS * 86400};"
                                           f" Path=/; HttpOnly; SameSite=Strict{secure}")
             time.sleep(1)       # slows down guessing (outside the lock); meanwhile others are answered 429 at once
@@ -2603,6 +2845,17 @@ class Handler(BaseHTTPRequestHandler):
         note_site(self.db, name, site_ip(json.loads(body).get("ip")) or site_ip(fwd or self.client_address[0]))
         ALERTS.check(self.db, name)
         self.json({"ok": True})
+
+    def refuse(self, code, body, size):
+        """Answer at once, then read what the refused client sent (5 s and 4 MB at most, for its sake): closing with
+        the body unread resets the connection before the client has seen the answer."""
+        self.send(code, body, "application/json")
+        self.wfile.flush()
+        try:
+            self.connection.settimeout(5)
+            read_body(self.rfile, min(max(size, 0), 4 << 20), total=5)
+        except OSError:
+            pass
 
     @classmethod
     def fresh_board(cls, db, src, rng, now):
@@ -2726,6 +2979,7 @@ class Handler(BaseHTTPRequestHandler):
     def redirect(self, where, cookie=None):
         self.send_response(303)
         self.send_header("Location", where)
+        self.send_header("Cache-Control", "no-store")
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
@@ -2735,6 +2989,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
 
     def send(self, code, body, ctype, cache=False):
+        policy = csp(body) if ctype.startswith("text/html") else None    # the bytes sent, before any compression
         zipped = len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "") and not ctype.startswith("font/")
         if zipped:
             body = gzipped(body)
@@ -2747,8 +3002,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        if ctype.startswith("text/html"):       # the page loads and talks to this server only; nothing may frame it
-            self.send_header("Content-Security-Policy", CSP)
+        if policy:                              # the page loads and talks to this server only; nothing may frame it
+            self.send_header("Content-Security-Policy", policy)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -3024,7 +3279,7 @@ def after_round(db, a):
 
 def main():
     global PASSWORD, METRICS_TOKEN, PUBLIC_URL, ASN_LOOKUP, LOSS_WARN, LOSS_CRIT, ALERTS, TRACE_PARALLEL, STEP_ENV, TRACE_STEP, STEP
-    global UPDATE_CHECK, UPDATE_URL, UPDATE_TOKEN, RDNS
+    global UPDATE_CHECK, UPDATE_URL, UPDATE_TOKEN, RDNS, TRUSTED_NETS
     env = os.environ.get
     ap = argparse.ArgumentParser(description="SmokePing-style latency + mtr traceroutes")
     ap.add_argument("--targets", type=Path, default=Path(env("TARGETS", HERE / "targets.ini")))
@@ -3044,9 +3299,13 @@ def main():
     ap.add_argument("--token", default=env("TOKEN"), help="this agent's token (as the server knows it)")
     ap.add_argument("--import-rrd", metavar="DATADIR", default=env("IMPORT_RRD"), help="import SmokePing's RRD files")
     ap.add_argument("--demo", action="store_true", default=env("DEMO") == "1", help="synthetic data, no probes")
+    ap.add_argument("--allow-default-password", action="store_true", default=env("ALLOW_DEFAULT_PASSWORD") == "1",
+                    help="serve with PASSWORD=change-me (the sample value); anyone can sign in with it")
     a = ap.parse_args()
 
     PASSWORD, METRICS_TOKEN = env("PASSWORD") or None, env("METRICS_TOKEN") or None
+    TRUSTED_NETS = tuple(ipaddress.ip_network(x.strip(), strict=False)
+                         for x in (env("TRUSTED_PROXIES") or "127.0.0.1/32,::1/128").split(",") if x.strip())
     PUBLIC_URL = (env("PUBLIC_URL") or "").rstrip("/") or None
     ASN_LOOKUP = env("ASN", "1") != "0"
     RDNS = env("RDNS", "1" if ASN_LOOKUP else "0") != "0"
@@ -3087,12 +3346,19 @@ def main():
         if not a.token:
             raise SystemExit("an agent needs its token in TOKEN: the same token the server lists for it in AGENTS "
                              "(name=token); AGENTS itself belongs on the server")
+        if a.token.startswith("paste-"):
+            raise SystemExit("TOKEN is the sample from the example files: use the token the server lists for this agent")
         if a.listen:
             return run_listener(a.listen, a.token, real_ping, mtr)
         return run_agent(a.agent.rstrip("/"), a.token, real_ping, mtr)
 
     if not NAME_RE.fullmatch(a.name):
         raise SystemExit(f"--name {a.name!r}: letters, digits, _ and -")
+    if PASSWORD == "change-me" and not a.demo:
+        if not a.allow_default_password:
+            raise SystemExit("PASSWORD is still change-me, the sample value: set your own in docker-compose.yml "
+                             "(or --allow-default-password to serve it anyway)")
+        log("WARNING: PASSWORD is still change-me; anyone can sign in")
     if a.demo:
         STEP = STEP_ENV or STEP
         targets = [make_target(slug(f"{g}-{n}"), g, n, **parse_host(h)) for g, n, h, _ in DEMO_TARGETS]
@@ -3130,6 +3396,7 @@ def main():
         threading.Thread(target=fill_paths, args=(db, [(s, t["id"]) for s in Handler.sources for t in Handler.targets]),
                          daemon=True).start()
         Handler.db = db
+    load_sessions(Handler.db)
     refresh_board(ALL if len(Handler.sources) > 1 else Handler.sources[0], 86400)     # what the page opens on
 
     extras = [x for x, on in (("sign-in", PASSWORD), ("alerts", ALERTS.enabled()), ("metrics token", METRICS_TOKEN),
@@ -3137,7 +3404,7 @@ def main():
     timing = f"pings every {STEP} s" + (f", traces every {trace_rounds() * STEP} s" if trace_rounds() > 1 else "")
     log(f"smoketrace {VERSION}: {len(Handler.targets)} targets, sources {', '.join(Handler.sources)}, {timing}"
         f"{', ' + ', '.join(extras) if extras else ''}, http://{a.bind}:{a.port}")
-    ThreadingHTTPServer((a.bind, a.port), Handler).serve_forever()
+    Server((a.bind, a.port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

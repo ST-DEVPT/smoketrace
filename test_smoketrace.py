@@ -1012,7 +1012,7 @@ def test_agent_push_end_to_end():
             got = call(url + "/api/agent/targets")
             assert [t["id"] for t in got["targets"]] == ["t"] and got["pings"] == st.PINGS   # not office's "u"
             assert got["targets"][0] == {"id": "t", "host": "10.0.0.9", "probe": "icmp", "port": None, "lookup": None}
-            now = int(time.time())
+            now = int(time.time()) // st.STEP * st.STEP     # aligned: a round at a step's start
             call(url + "/api/agent/push", {"ts": now, "pings": {"t": [5.0] * 20},
                                            "traces": {"t": [{"ttl": 1, "ip": "10.0.0.9", "loss": 0, "avg": 5.0}]}})
             ov = call(url + "/api/overview?src=porto")
@@ -1071,6 +1071,301 @@ def test_sign_in_and_metrics():
             st.PASSWORD = st.METRICS_TOKEN = None
             srv.shutdown()
             srv.server_close()
+
+
+def test_outbound_never_follows_a_redirect():
+    """A redirected POST or token request is an error, never a second request to the place it points at."""
+    seen = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(("GET", self.headers.get("Authorization")))
+            self.reply()
+
+        def do_POST(self):
+            seen.append(("POST", self.headers.get("Authorization")))
+            self.reply()
+
+        def reply(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_):
+            pass
+
+    class Moved(Elsewhere):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))    # read first: Windows resets an unread one
+            self.send_response(302)
+            self.send_header("Location", elsewhere)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    _, far = serve(Elsewhere)
+    elsewhere = far + "/"
+    srv, url = serve(Moved)
+    saved = st.UPDATE_URL, st.UPDATE_WAIT
+    try:
+        st.UPDATE_URL, st.UPDATE_WAIT = url + "/hook", 5
+        assert st.request_update() == (False, "the updater answered 302 Found")   # not "asked": nothing was posted
+        assert seen == [], seen
+        req = urllib.request.Request(url + "/hook", data=b"{}", headers={"Authorization": "Bearer " + TOKEN},
+                                     method="POST")
+        expect_http(302, lambda: st.OPENER.open(req, timeout=5))
+        assert seen == []
+    finally:
+        st.UPDATE_URL, st.UPDATE_WAIT = saved
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_connect_timeout_to_the_updater_is_a_failure():
+    saved = st.UPDATE_URL, st.OPENER, urllib.request.urlopen
+
+    class Stuck:
+        def open(self, *a, **kw):
+            raise urllib.error.URLError(TimeoutError("timed out while connecting"))
+
+    def stuck(*a, **kw):
+        raise urllib.error.URLError(TimeoutError("timed out while connecting"))
+    try:
+        st.UPDATE_URL, st.OPENER, urllib.request.urlopen = "http://192.0.2.1/hook", Stuck(), stuck
+        ok, said = st.request_update()
+        assert not ok and "cannot reach the updater" in said, (ok, said)
+    finally:
+        st.UPDATE_URL, st.OPENER, urllib.request.urlopen = saved
+
+
+def test_outbound_reads_are_bounded():
+    import io
+    assert st.read_json(io.BytesIO(b'{"a":1}'), 100) == {"a": 1}
+    try:
+        st.read_json(io.BytesIO(b"x" * 2000), 1000)
+        raise AssertionError("an answer over the limit must not be read")
+    except ValueError as e:
+        assert "too large" in str(e)
+
+
+def test_sessions_are_signed_out_and_survive_a_restart():
+    """Sign-out is a POST that revokes the session for every copy of its cookie; a restart keeps both the key and
+    the revocations; an old-format cookie and a 5000-digit expiry are refused with 401, not an error."""
+    import hashlib
+    import hmac
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved = st.PASSWORD, st.SESSION_SALT
+        st.PASSWORD = "correct horse"
+        try:
+            st.load_sessions(db)
+
+            def out(path, cookie=None):              # the redirects are answered, not followed
+                req = urllib.request.Request(url + path, data=b"" if path == "/logout" else None,
+                                             method="POST" if path == "/logout" else "GET",
+                                             headers={"Cookie": cookie} if cookie else {})
+                return expect_http(303, lambda: st.OPENER.open(req, timeout=5))
+
+            cookie = "smoketrace=" + st.session_value(int(time.time()) + 3600)
+            assert call(url + "/api/overview", cookie=cookie)["auth"] is True
+            exp = int(time.time()) + 3600
+            old = f"smoketrace={exp}." + hmac.new(b"correct horse", str(exp).encode(), hashlib.sha256).hexdigest()
+            expect_http(401, lambda: call(url + "/api/overview", cookie=old))        # the format before this version
+            expect_http(401, lambda: call(url + "/api/overview", cookie="smoketrace=" + "9" * 5000 + "." + "0" * 96))
+
+            e = out("/logout")                                                       # no cookie: still a redirect
+            assert e.headers["Location"] == "/login" and "Max-Age=0" in e.headers["Set-Cookie"]
+            e = out("/logout", cookie)
+            assert e.headers["Location"] == "/login"
+            expect_http(401, lambda: call(url + "/api/overview", cookie=cookie))     # signed out: refused
+            e = out("/logout", "smoketrace=" + "1" * 10 + ".0" * 16 + "." + "a" * 64)
+            assert len(st.REVOKED) == 1                                              # a forged cookie revokes nothing
+
+            held = "smoketrace=" + st.session_value(int(time.time()) + 3600)
+            e = expect_http(303, lambda: st.OPENER.open(urllib.request.Request(url + "/logout", headers={"Cookie": held}),
+                                                        timeout=5))
+            assert e.headers["Location"] == "/" and "Set-Cookie" not in e.headers   # GET clears nothing
+            assert call(url + "/api/overview", cookie=held)["auth"] is True
+
+            key = st.SESSION_SALT
+            st.REVOKED.clear()
+            st.SESSION_SALT = os.urandom(32)                                         # a restart
+            st.load_sessions(db)
+            assert st.SESSION_SALT == key and len(st.REVOKED) == 1
+            expect_http(401, lambda: call(url + "/api/overview", cookie=cookie))
+            assert call(url + "/api/overview", cookie=held)["auth"] is True
+
+            st.PASSWORD = "another password"                                         # a new password ends them all
+            expect_http(401, lambda: call(url + "/api/overview", cookie=held))
+        finally:
+            st.PASSWORD, st.SESSION_SALT = saved
+            st.REVOKED.clear()
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_http_bounds_and_order():
+    """Silent sockets are closed, a body is not read before its route and sender are known, each route has its own
+    limit, a refused body is read so the answer arrives, and redirects are never cached."""
+    assert st.MAX_PUSH == 8 << 20
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        host, port = srv.server_address
+        saved = st.Handler.timeout, st.PASSWORD, st.UPDATE_URL, st.CONFIG["source"]
+        st.Handler.timeout, st.PASSWORD, st.CONFIG["source"] = 0.5, "correct horse", "ini"   # editing is on
+        try:
+            s = socket.create_connection((host, port))                  # sends nothing
+            s.settimeout(3)
+            assert s.recv(1) == b""                                     # closed by the server after its timeout
+            s.close()
+
+            cookie = "smoketrace=" + st.session_value(int(time.time()) + 3600)
+
+            def answer(path, data=None, cookie=None):
+                headers = {"Content-Type": "application/json"} if data is not None else {}
+                req = urllib.request.Request(url + path, data=data, method="POST" if data is not None else "GET",
+                                             headers={**headers, **({"Cookie": cookie} if cookie else {})})
+                try:
+                    with st.OPENER.open(req, timeout=5) as r:
+                        return r.status, r.headers
+                except urllib.error.HTTPError as e:
+                    return e.code, e.headers
+            assert answer("/login", b"x" * 5000)[0] == 413            # a sign-in body is 4 KB at most
+            assert answer("/api/nowhere", b"x" * (2 << 20))[0] == 404  # the route is checked before the body
+            assert answer("/api/update", b"", cookie)[0] == 404        # an empty update is allowed: no UPDATE_URL
+            assert answer("/api/update", b"x" * 5000, cookie)[0] == 413  # but not a long one
+            code, hdrs = answer("/")                                   # not signed in: sent to the sign-in page
+            assert code == 303 and hdrs["Cache-Control"] == "no-store"
+            code, _ = answer("/api/agent/push", b"x" * 100_000)        # a bad token: refused after the body is read
+            assert code == 401
+        finally:
+            st.Handler.timeout, st.PASSWORD, st.UPDATE_URL, st.CONFIG["source"] = saved
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_refused_push_is_answered_before_its_body_arrives():
+    """A bad token gets its 401 at once, from the headers alone; a client that sends the whole body still reads it."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        try:
+            s = socket.create_connection(srv.server_address)
+            s.settimeout(1.5)
+            s.sendall(b"POST /api/agent/push HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer wrong-token-xxxxxx\r\n"
+                      b"Content-Type: application/json\r\nContent-Length: 1048576\r\n\r\n")   # no body at all
+            status = s.makefile("rb").readline()                       # within 1.5 s, or the read times out
+            assert status.startswith(b"HTTP/1.") and b" 401 " in status, status
+            s.close()
+            e = expect_http(401, lambda: urllib.request.urlopen(urllib.request.Request(
+                url + "/api/agent/push", data=b"x" * (1 << 20), method="POST",
+                headers={"Authorization": "Bearer wrong-token-xxxxxx"}), timeout=5))
+            assert json.loads(e.read())["error"] == "bad token"                  # the whole body sent: no reset
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_the_server_bounds_its_threads():
+    """Past its slots a connection is closed at once, and the slots come back when a silent client is dropped."""
+    with tempfile.TemporaryDirectory() as d:
+        db, _, _ = server_with(d)
+        srv = st.Server(("127.0.0.1", 0), st.Handler)
+        srv.slots = threading.BoundedSemaphore(1)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        saved = st.Handler.timeout
+        st.Handler.timeout = 0.5
+        try:
+            held = socket.create_connection(srv.server_address)         # takes the only slot, sends nothing
+            time.sleep(0.2)
+            try:
+                urllib.request.urlopen(url + "/livez", timeout=3).read()
+                raise AssertionError("a request past the slots must be closed")
+            except OSError:
+                pass
+            held.settimeout(3)
+            assert held.recv(1) == b""                                  # the slot is given back at the timeout
+            held.close()
+            assert call(url + "/livez") == "ok"
+        finally:
+            st.Handler.timeout = saved
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_agents_are_not_starved_by_viewers():
+    """With the viewers' slots full, viewers get a 503, while a push with an agent's token and /livez still get in."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved, held = st.VIEWER_SLOTS, threading.BoundedSemaphore(1)
+        st.VIEWER_SLOTS = held
+        held.acquire()
+        try:
+            expect_http(503, lambda: call(url + "/api/overview"))
+            assert call(url + "/livez") == "ok"
+            now = int(time.time()) // st.STEP * st.STEP
+            assert call(url + "/api/agent/push", {"ts": now, "pings": {"t": [5.0] * 20}}) == {"ok": True}
+        finally:
+            st.VIEWER_SLOTS = saved
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_one_address_holds_only_so_many_connections():
+    """Past PER_PEER connections from one untrusted address the next is closed at once; a trusted proxy is exempt."""
+    saved = st.PER_PEER, st.TRUSTED_NETS
+    srv = st.Server(("127.0.0.1", 0), st.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    st.PER_PEER, st.TRUSTED_NETS = 2, ()
+    held = []
+    try:
+        held = [socket.create_connection(srv.server_address) for _ in range(2)]
+        time.sleep(0.2)
+        third = socket.create_connection(srv.server_address)
+        third.settimeout(2)
+        assert third.recv(1) == b""                              # closed without a thread
+        third.close()
+        st.TRUSTED_NETS = (st.ipaddress.ip_network("127.0.0.1/32"),)   # a trusted proxy is not counted
+        more = socket.create_connection(srv.server_address)
+        more.sendall(b"GET /livez HTTP/1.0\r\n\r\n")
+        more.settimeout(2)
+        data = b""
+        while chunk := more.recv(4096):                       # HTTP/1.0: the answer ends with the close
+            data += chunk
+        assert data.endswith(b"\r\n\r\nok"), data[:200]
+        more.close()
+    finally:
+        for s in held:
+            s.close()
+        st.PER_PEER, st.TRUSTED_NETS = saved
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_private_proxy_that_is_not_trusted_is_not_locked_out_for_long():
+    """Every user behind a Docker-bridge proxy shares its address: a wrong password there costs one second, not 30."""
+    assert st.login_block(10, flat=True) == 1 and st.login_block(10) == 30
+    import email.message
+    import types
+    h = email.message.Message()
+    assert st.ipaddress.ip_address("172.17.0.1").is_private and not st.trusted("172.17.0.1")
+
+
+def test_csp_allows_only_the_inline_scripts_sent():
+    """Each inline script of the page actually sent is hashed in script-src: no 'unsafe-inline' for scripts."""
+    import base64
+    import hashlib
+    import re as _re
+    for page in ((st.HERE / "index.html").read_bytes(), st.LOGIN_PAGE.replace("%ERROR%", "").encode()):
+        header = st.csp(page)
+        script_src = _re.search(r"script-src ([^;]*)", header)[1]
+        assert "'unsafe-inline'" not in script_src and "'self'" not in script_src, script_src
+        assert script_src.count("'sha256-") == page.count(b"<script>") >= 1, script_src
+        for body in _re.findall(rb"<script>(.*?)</script>", page.replace(b"\r\n", b"\n"), _re.S):
+            assert "'sha256-" + base64.b64encode(hashlib.sha256(body).digest()).decode() + "'" in script_src
+        assert st.csp(page.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")) == header          # CRLF files hash as browsers see them
+        assert st.csp(page.replace(b"<script>", b"<script>;", 1)) != header   # an edited script no longer matches
+    assert "style-src 'self' 'unsafe-inline'" in st.csp(b"<html></html>")
 
 
 def test_a_refused_round_does_not_hold_up_the_rest():
@@ -1314,9 +1609,92 @@ def test_wrong_passwords_one_a_second():
             assert sorted(codes) == [401] + [429] * 5, codes                 # six at the same moment: one guess
         finally:
             st.PASSWORD = None
-            st.LOGIN_FAIL["at"] = 0.0
+            st.LOGIN_FAIL.clear()
             srv.shutdown()
             srv.server_close()
+
+
+def test_sign_in_limits_each_address_on_its_own():
+    """A wrong password blocks that address (behind a trusted proxy, its client), never another one."""
+    import email.message
+    import types
+    assert st.login_key("2001:db8:1:2::5") == st.login_key("2001:db8:1:2:ffff::9")         # one /64
+    assert st.login_key("2001:db8:1:3::5") != st.login_key("2001:db8:1:2::5")
+    assert [st.login_block(n) for n in range(1, 13)] == [1, 1, 1, 1, 1, 2, 4, 8, 16, 30, 30, 30]
+
+    def asked(peer, *forwarded):
+        h = email.message.Message()
+        for f in forwarded:
+            h["X-Forwarded-For"] = f
+        return st.Handler.client_ip(types.SimpleNamespace(client_address=(peer, 1), headers=h))
+    assert asked("127.0.0.1") == "127.0.0.1"
+    assert asked("127.0.0.1", "203.0.113.5") == "203.0.113.5"                 # the proxy's client
+    assert asked("127.0.0.1", "10.9.9.9, 203.0.113.5") == "203.0.113.5"       # the leftmost one is a forgery
+    assert asked("203.0.113.77", "198.51.100.1") == "203.0.113.77"            # an untrusted peer is not believed
+
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        st.PASSWORD = "correct horse"
+
+        def attempt(client, password, headers=None):
+            req = urllib.request.Request(url + "/login", data=f"password={password}".encode(),
+                                         headers={"X-Forwarded-For": client, **(headers or {})})
+            return st.OPENER.open(req, timeout=5)
+        try:
+            first = threading.Thread(target=lambda: expect_http(401, lambda: attempt("203.0.113.5", "wrong")))
+            first.start()                                                      # A's wrong guess, still being answered
+            time.sleep(0.3)
+            expect_http(429, lambda: attempt("203.0.113.5", "correct horse"))  # A: blocked for a second, even right
+            expect_http(303, lambda: attempt("203.0.113.9", "correct horse"))  # B: signs in at once
+            first.join()
+            expect_http(403, lambda: attempt("203.0.113.9", "x", {"Sec-Fetch-Site": "cross-site"}))
+            assert len(st.LOGIN_FAIL) == 1                                     # the refused one was not counted
+        finally:
+            st.PASSWORD = None
+            st.LOGIN_FAIL.clear()
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_the_sample_values_are_refused():
+    try:
+        st.parse_agents("porto=paste-a-long-random-token", "local")
+        raise AssertionError("a sample token must be refused")
+    except SystemExit as e:
+        assert "sample" in str(e)
+    assert "porto" in st.parse_agents("porto=" + TOKEN, "local")
+
+
+def test_the_sample_password_stops_the_server_unless_allowed():
+    saved = st.shutil.which, sys.argv, os.environ.get("PASSWORD"), st.PASSWORD
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            st.shutil.which = lambda b: "/usr/bin/" + b          # fping and mtr are not needed to get this far
+            os.environ["PASSWORD"] = "change-me"
+            sys.argv = ["smoketrace.py", "--db", str(Path(d, "s.db")), "--targets", str(Path(d, "nowhere.ini"))]
+            class Started(Exception):
+                pass
+
+            def stub(*_a, **_k):                                 # if main() gets this far, it would start serving
+                raise Started()
+            saved_server = st.ThreadingHTTPServer
+            st.ThreadingHTTPServer = stub
+            try:
+                st.main()
+                raise AssertionError("served with the sample password")
+            except SystemExit as e:
+                assert "change-me" in str(e), e
+            except Started:
+                raise AssertionError("served with the sample password")
+            finally:
+                st.ThreadingHTTPServer = saved_server
+            # (the allowed start is not run here: it would open the database and the server)
+        finally:
+            st.shutil.which, sys.argv, st.PASSWORD = saved[0], saved[1], saved[3]
+            if saved[2] is None:
+                os.environ.pop("PASSWORD", None)
+            else:
+                os.environ["PASSWORD"] = saved[2]
 
 
 def test_all_lines_up_its_sites():
