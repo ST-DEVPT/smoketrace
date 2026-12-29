@@ -429,6 +429,7 @@ dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
 #report { display: none; }
 @page { margin: 14mm 13mm; }
 @media print {
+  html, body.app { background: #fff !important; color-scheme: light !important; }      /* a dark page must not print a dark border */
   body.app { display: block; }
   body > :not(#report) { display: none !important; }
   #report { display: block; color: #171717; background: #fff; font: 10.5pt/1.4 Archivo, Helvetica, Arial, sans-serif; }
@@ -445,7 +446,6 @@ dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
   #report h1, #report h2 { break-after: avoid; }
   #report thead { display: table-header-group; }
   #report .chart, #report .fig, #report ul { break-inside: avoid; }
-  #report .tb, #report .end { break-inside: avoid; }
   #report table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
   #report th, #report td { padding: 3pt 5pt; text-align: left; vertical-align: top; border-bottom: .5pt solid #c7c2b6; }
   #report th.n, #report td.n { text-align: right; font-family: "Plex Mono", monospace; }
@@ -604,7 +604,7 @@ const I18N = {
     xBtn: "Export", xTitle: n => `Export: ${n}`, xCard: "Card", xPng: "Download PNG", xPrint: "Print report", xCsv: "CSV of the points", xJson: "JSON of the model",
     xPriv: "Remove private addresses and names", xPrivOn: "Private addresses with their names, and each site's public address, place and note, are left out of every output.",
     xPrivOff: "Off: this shows private addresses (10.x, 172.16.x, 192.168.x, 100.64.x and the like), their reverse names, and each site's public address and place. Share it only with people who should see them.",
-    xTicket: "Ticket or circuit number (optional)", xMdTitle: "Markdown for a ticket", xMdHint: "If copying does not work on this address, select the text and copy it with Ctrl+C.",
+    xTicket: "Ticket or circuit number (optional)", xTicketNo: "Ticket or circuit", xMdTitle: "Markdown for a ticket", xMdHint: "If copying does not work on this address, select the text and copy it with Ctrl+C.",
     xDl: "Download Markdown", xNoTrace: "Needs a traceroute on this page first.", xHidden: "address hidden", xPrivate: "private hop",
     xSiteN: n => `Site ${n}`, xGroupN: n => `Group ${n}`, xTarget: "Target", xSince: "Loss since", xNoLoss: "no loss", xAvgLoss: "averaged over the period", xOk: "sites OK",
     xLossAt: (n, rest) => `Loss starts at hop ${n}${rest}`, xHop1: p => `Hop 1 loss: ${p}`,
@@ -612,6 +612,7 @@ const I18N = {
     xNoOrigin: "There is loss, but the traceroute does not show where it starts.",
     xClean: "No loss in this period.", xNoData: "No loss was measured in this period.",
     xPastLoss: "Loss earlier in this period, none at the latest measurement. Where it began is not stated.", xReached: "The route reaches the target.",
+    xLastHop: (n, rest) => `The last hop that answers is hop ${n}${rest}`,
     xMore: n => `and ${n} more`, xMedianSince: at => `Median since ${at}`, xLossSince: at => `Loss since ${at}`, xOverPeriod: (p, d) => `${p} over ${d}`,
     xReportTitle: n => `Latency and loss report: ${n}`,
     xLimits: "ICMP can be rate-limited, and the way back can differ from the way out. These are measurements of this period, not a verdict on anyone's network.",
@@ -732,7 +733,7 @@ const I18N = {
     xBtn: "Exportar", xTitle: n => `Exportar: ${n}`, xCard: "Cartão", xPng: "Transferir PNG", xPrint: "Imprimir relatório", xCsv: "CSV dos pontos", xJson: "JSON do modelo",
     xPriv: "Remover endereços e nomes privados", xPrivOn: "Endereços privados com os seus nomes, e o endereço público, o sítio e a nota de cada local, ficam fora de todos os resultados.",
     xPrivOff: "Desligado: mostra endereços privados (10.x, 172.16.x, 192.168.x, 100.64.x e semelhantes), os seus nomes inversos e o endereço público e o sítio de cada local. Partilhe só com quem deve ver.",
-    xTicket: "Número do ticket ou do circuito (opcional)", xMdTitle: "Markdown para um ticket", xMdHint: "Se a cópia não funcionar neste endereço, selecione o texto e copie com Ctrl+C.",
+    xTicket: "Número do ticket ou do circuito (opcional)", xTicketNo: "Ticket ou circuito", xMdTitle: "Markdown para um ticket", xMdHint: "Se a cópia não funcionar neste endereço, selecione o texto e copie com Ctrl+C.",
     xDl: "Transferir Markdown", xNoTrace: "Precisa primeiro de um traceroute nesta página.", xHidden: "endereço oculto", xPrivate: "salto privado",
     xSiteN: n => `Local ${n}`, xGroupN: n => `Grupo ${n}`, xTarget: "Alvo", xSince: "Perda desde", xNoLoss: "sem perda", xAvgLoss: "média do período", xOk: "locais OK",
     xLossAt: (n, rest) => `A perda começa no salto ${n}${rest}`, xHop1: p => `Perda no salto 1: ${p}`,
@@ -740,6 +741,7 @@ const I18N = {
     xNoOrigin: "Há perda, mas o traceroute não mostra onde começa.",
     xClean: "Sem perda neste período.", xNoData: "Não se mediu perda neste período.",
     xPastLoss: "Houve perda antes neste período, nenhuma na última medição. Não se indica onde começou.", xReached: "A rota chega ao alvo.",
+    xLastHop: (n, rest) => `O último salto que responde é o ${n}${rest}`,
     xMore: n => `e mais ${n}`, xMedianSince: at => `Mediana desde ${at}`, xLossSince: at => `Perda desde ${at}`, xOverPeriod: (p, d) => `${p} em ${d}`,
     xReportTitle: n => `Relatório de latência e perdas: ${n}`,
     xLimits: "O ICMP pode ser limitado, e o caminho de volta pode diferir do de ida. São medições deste período, não um veredicto sobre a rede de ninguém.",
@@ -2312,6 +2314,9 @@ function findings(M) {
       out.push(t("xLossAt", h.ttl, [addrOf(h), h.as, h.name].filter(Boolean).map(s => ` · ${s}`).join("")));
       if (T.hop1Loss != null) out.push(t("xHop1", pct(T.hop1Loss)));
     } else out.push(t("xNoOrigin"));
+    const last = now.findLastIndex(x => x.kind !== "silent");      // the route goes quiet: say where it was last heard
+    if (!h && last >= 0 && last < now.length - 1)
+      out.push(t("xLastHop", now[last].ttl, [addrOf(now[last]), now[last].as, now[last].name].filter(Boolean).map(s => ` · ${s}`).join("")));
   } else out.push(T.period_loss_pct > 0 ? t("xPastLoss") : t("xClean"));
   if (T.reached) out.push(t("xReached"));
   if (O && now.some((x, i) => x.loss > 0 && i < now.length - 1 && now.slice(i + 1).every(y => !y.loss)))   // a middle hop alone
@@ -2347,6 +2352,7 @@ function chartGeom(M, W, H) {
   const lossT = yBot + 8, lossH = 24, routeT = lossT + lossH + 6, routeH = 18, axisY = routeT + routeH + 14;
   const { from, to, bucket } = M.period, span = Math.max(1, to - from), pw = x1 - x0, pts = M.points;
   const X = ts => x0 + (ts - from) / span * pw, bw = Math.max(1, bucket / span * pw);
+  const wAt = ts => Math.max(1, Math.min(bw, x1 - X(ts)));                 // the last bucket ends with the period, not past it
   const top = Math.max(1, ...pts.flatMap(p => [p[1], p[5]]).filter(v => v != null)) * 1.1;
   const ticks = niceTicks(top), ymax = ticks[ticks.length - 1];
   const Y = v => yBot - Math.min(v, ymax) / ymax * ph;
@@ -2355,12 +2361,12 @@ function chartGeom(M, W, H) {
     if (p[1] == null) { run = null; last = null; continue; }
     if (last != null && p[0] - last > bucket * 1.5) run = null;
     if (!run) runs.push(run = []);
-    run.push([X(p[0]) + bw / 2, Y(p[1])]); last = p[0];
+    run.push([X(p[0]) + wAt(p[0]) / 2, Y(p[1])]); last = p[0];
   }
-  const smoke = pts.filter(p => p[4] != null).map(p => ({ x: X(p[0]), w: bw, y: Y(p[5]), h: Math.max(1, Y(p[4]) - Y(p[5])) }));
+  const smoke = pts.filter(p => p[4] != null).map(p => ({ x: X(p[0]), w: wAt(p[0]), y: Y(p[5]), h: Math.max(1, Y(p[4]) - Y(p[5])) }));
   const bars = pts.filter(p => p[2] > 0).map(p => {
     const h = Math.max(2, Math.min(p[2], 100) / 100 * lossH);
-    return { x: X(p[0]), w: bw, y: lossT + lossH - h, tone: p[2] >= 100 ? "down" : p[2] >= (M.target.lossCrit ?? Infinity) ? "crit" : "warn" };
+    return { x: X(p[0]), w: wAt(p[0]), y: lossT + lossH - h, tone: p[2] >= 100 ? "down" : p[2] >= (M.target.lossCrit ?? Infinity) ? "crit" : "warn" };
   });
   const bands = M.segments.map(s => { const a = Math.max(X(s.from), x0), b = Math.min(X(s.end), x1); return { x: a, w: b - a - (b < x1 ? 2 : 0), label: s.label, route: s.route }; }).filter(s => s.w > 0);
   const steps = [300, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
@@ -2474,21 +2480,20 @@ function svgChart(G, P) {
 }
 function reportHtml(M, ticket) {
   const T = M.target, P = PRINT_P, G = chartGeom(M, 680, 240), e = esc;
-  const tbl = (head, rows, numCols = []) => `<div class="tb"><table><thead><tr>${head.map((h, i) => `<th${numCols.includes(i) ? ' class="n"' : ""}>${e(h)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${numCols.includes(i) ? ' class="n"' : ""}>${e(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const tbl = (head, rows, numCols = []) => `<table><thead><tr>${head.map((h, i) => `<th${numCols.includes(i) ? ' class="n"' : ""}>${e(h)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${numCols.includes(i) ? ' class="n"' : ""}>${e(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   const sites = sitesTable(M);
   return `<h1>${e(t("xReportTitle", T.name))}</h1>
     <p>${e([T.group, T.probe.toUpperCase(), T.host].filter(Boolean).join(" · "))}</p>
-    <p>${e(t("xPeriod"))}: ${e(periodText(M))}${ticket ? ` · <b>${e(t("xTicket"))}:</b> ${e(ticket)}` : ""}</p>
+    <p>${e(t("xPeriod"))}: ${e(periodText(M))}${ticket ? ` · <b>${e(t("xTicketNo"))}:</b> ${e(ticket)}` : ""}</p>
     <div class="fig">${figures(M).map(([k, v, s]) => `<div><span>${e(k)}</span><b>${e(v)}</b><small>${e(s)}</small></div>`).join("")}</div>
+    <ul>${findings(M).map(s => `<li>${e(s)}</li>`).join("")}</ul>
     <div class="chart">${svgChart(G, P)}</div>
     <h2>${e(t("route"))}</h2>
     ${tbl(HOP_HEAD(), hopRows(M).map(r => [r.ttl, ...r.cells]), [0, 4, 5, 7])}
     <h2>${e(t("sitesNav"))}</h2>
     ${tbl(sites.head, sites.rows)}
-    <div class="end"><h2>${e(t("xWhat"))}</h2>
-    <ul>${findings(M).map(s => `<li>${e(s)}</li>`).join("")}</ul>
-    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))} · ${e(M.privacy ? t("xPrivOn") : t("xPrivOff"))}</p></div>`;
+    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))}${M.privacy ? ` · ${e(t("xPrivOn"))}` : ""}</p>`;
 }
 
 // ---------- text for a ticket, and the data as files ----------
@@ -2498,7 +2503,7 @@ const mdTable = (head, rows) => [`| ${head.map(mdCell).join(" | ")} |`, `|${head
 function mdText(M, ticket) {
   const sites = sitesTable(M), hops = hopRows(M);
   return [`# ${t("xReportTitle", M.target.name)}`, "",
-    `- ${t("xPeriod")}: ${periodText(M)}`, ...(ticket ? [`- ${t("xTicket")}: ${ticket}`] : []),
+    `- ${t("xPeriod")}: ${periodText(M)}`, ...(ticket ? [`- ${t("xTicketNo")}: ${ticket}`] : []),
     `- ${t("xPrivState")}: ${M.privacy ? t("xYes") : t("xNo")}`, "",
     `## ${t("xFigures")}`, "", ...figures(M).map(([k, v, s]) => `- ${k}: ${v} (${s})`), "",
     `## ${t("route")}`, "", mdTable(HOP_HEAD(), hops.map(r => [r.ttl, ...r.cells])), "",

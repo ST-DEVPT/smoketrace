@@ -974,6 +974,18 @@ with sync_playwright() as p:
     ctxq.close()
 
     check("export: no page errors or console errors", not errors, errors[-5:])
+    # a target that is down: the route goes quiet, and the report says where it was last heard; a dark page prints white
+    dead = b.new_page(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    dead.add_init_script("localStorage.setItem('lang', 'en'); localStorage.setItem('theme', 'dark')")
+    dead.goto(URL + "/#/t/services-vps-frankfurt")
+    dead.wait_for_selector("#xbtn:not([disabled])")
+    dead.click("#xbtn")
+    md = dead.input_value("#xmd")
+    check("export: a dead target names the last hop that answers", "The last hop that answers is hop 4 · 198.51.100.1" in md and "Loss starts at" not in md, md[:900])
+    dead.emulate_media(media="print")
+    r = dead.evaluate("(() => { const c = getComputedStyle(document.documentElement); return [c.backgroundColor, c.colorScheme]; })()")
+    check("export: a dark page prints on white, margins too", r == ["rgb(255, 255, 255)", "light"], r)
+    dead.close()
     b.close()
 
 # ---------- the targets page: its own server on a temporary targets.ini, with a password ----------
