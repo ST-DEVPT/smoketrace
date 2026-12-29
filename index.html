@@ -1035,7 +1035,7 @@ function renderSide() {
   };
   const nodeHtml = n => {
     const kids = [...n.kids.values()].sort(byWorst), open = S.open.has(n.path) || cur?.startsWith(n.path + " / ");
-    return `<div><button class="node" data-g="${esc(n.path)}" aria-current="${cur === n.path}">
+    return `<div><button class="node" data-g="${esc(n.path)}" aria-current="${cur === n.path}" ${kids.length ? `aria-expanded="${open}"` : ""}>
         <span class="chev ${open ? "open" : ""}" ${kids.length ? `data-tog="${esc(n.path)}"` : 'style="visibility:hidden"'}>${CHEV}</span>
         <span class="nm">${esc(n.name)}</span>${ct(n.items)}</button>
       ${kids.length && open ? `<div class="kids">${kids.map(nodeHtml).join("")}</div>` : ""}</div>`;
@@ -2716,6 +2716,16 @@ view.addEventListener("focusout", e => { if (e.target.id === "chart") setHover(n
 view.addEventListener("toggle", e => { if (e.target.id === "rawd" && e.target.open) renderRaw(); }, true);
 let qTimer = 0;
 $("#q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => setFilters(f => { f.q = e.target.value; }), 150); });
+// the chevron is not a control of its own: the arrow keys on a group open and close it, as in a tree
+$("#tree").addEventListener("keydown", e => {
+  const node = e.target.closest("button.node[data-g]"), g = node?.dataset.g, want = e.key === "ArrowRight" ? true : e.key === "ArrowLeft" ? false : null;
+  if (!node || want === null || !node.querySelector("[data-tog]") || S.open.has(g) === want) return;
+  want ? S.open.add(g) : S.open.delete(g);
+  store.set("treeOpen", JSON.stringify([...S.open]));
+  renderSide();
+  $(`#tree button.node[data-g="${CSS.escape(g)}"]`)?.focus();
+  e.preventDefault();
+});
 $("#tdlg").addEventListener("close", () => { TG.edit = null; });
 $("#tdlg").addEventListener("click", e => { if (e.target.id === "tdlg") closeEditor(); });   // the backdrop
 $("#udlg").addEventListener("click", e => { if (e.target.id === "udlg") $("#udlg").close(); });
