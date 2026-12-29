@@ -864,6 +864,24 @@ def test_trace_detail_compares_previous_route():
             assert st.trace_detail(c, "porto", "t", None, "route") == {"cur": None}   # sources never mix
 
 
+# verifier 4B: a window's routes start from the route it begins on, and its Events use the chart's route letters
+def test_a_window_starts_on_the_route_it_was_on():
+    A = [hop(1, "a"), hop(2, "b")]
+    B = [hop(1, "a"), hop(2, "x")]
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        st.store(db, [], [("local", "t", ts, json.dumps(h), st.path_key(h)) for ts, h in ((0, A), (300, A), (600, B), (900, B))], 900)
+        with st.db_open(db) as c:
+            segs, _ = st.route_segments(st.load_paths(c, "local", "t", 600))
+            assert [(st.label(s["route"]), s["from"]) for s in segs] == [("A", 300), ("B", 600)]
+            bulk = st.bulk_rows(c, st.PATH_SQL, "local", ["t"], 600, st.PATH_SEED_SQL)["t"]
+            assert len(st.route_segments(bulk)[0]) == 2
+            whole, _ = st.route_segments(st.load_paths(c, "local", "t"))
+            ev = st.target_events(c, "local", {"id": "t", "probe": "icmp", "host": "x"}, 600, 1000, rows=[], segs=whole)
+            assert [(e["from"], e["to"]) for e in ev if e["kind"] == "route"] == [("A", "B")]
+
+
 def test_old_database_is_upgraded():
     with tempfile.TemporaryDirectory() as d:
         db = Path(d, "old.db")
@@ -3370,10 +3388,10 @@ def test_board_matches_the_old_reads_on_demo_data():
     old_text = {st.PING_SQL: "SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
                 st.PATH_SQL: "SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts"}
 
-    def one_per_target(db, sql, src, tids, since):
+    def one_per_target(db, sql, src, tids, since, seed=None):
         out = {}
         for tid in tids:
-            rows = db.execute(old_text[sql], (src, tid, since)).fetchall()
+            rows = db.execute(old_text[sql], (src, tid, since)).fetchall() if not seed else st.load_paths(db, src, tid, since)
             if rows:
                 out[tid] = [tuple(r) for r in rows]
         return out

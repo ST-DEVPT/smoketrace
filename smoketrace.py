@@ -2252,8 +2252,15 @@ def pull_rounds(path, name, agent):
 # ---------- queries ----------
 
 def load_paths(db, src, tid, since=0):
-    """[(ts, path key)] of one target's traces, oldest first."""
-    return db.execute("SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts", (src, tid, since)).fetchall()
+    """[(ts, path key)] of one target's traces, oldest first, led by the last one before since: the route the window
+    starts on, so a change right after the window's start is seen (a window without it counted none)."""
+    rows = db.execute("SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts", (src, tid, since)).fetchall()
+    if since:
+        seed = db.execute("SELECT ts, path FROM path WHERE source=? AND target=? AND ts<? ORDER BY ts DESC LIMIT 1",
+                          (src, tid, since)).fetchone()
+        if seed:
+            rows.insert(0, tuple(seed))
+    return rows
 
 
 def hops_at(db, src, tid, ts):
@@ -2274,17 +2281,25 @@ def last_trace(db, src, tid):
 BULK_CHUNK = 100            # targets per "target IN (...)" read: one statement per chunk, not per target
 PING_SQL = "SELECT target, ts, median, loss, jitter FROM ping WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
 PATH_SQL = "SELECT target, ts, path FROM path WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
+PATH_SEED_SQL = ("SELECT target, ts, path FROM path p WHERE source=? AND target IN ({}) AND ts=(SELECT MAX(q.ts) FROM path q "
+                 "WHERE q.source=p.source AND q.target=p.target AND q.ts<?) ORDER BY target")
 
 
-def bulk_rows(db, sql, src, tids, since):
+def bulk_rows(db, sql, src, tids, since, seed=None):
     """{target: [row without the target]} for many targets, a statement per BULK_CHUNK targets. Targets with no
-    rows are missing from the result."""
+    rows are missing from the result. seed: a SQL with the same placeholders as sql, returning each target's last row
+    before since (as load_paths does); it is put first."""
     out = {}
     for i in range(0, len(tids), BULK_CHUNK):
         chunk = tids[i:i + BULK_CHUNK]
-        rows = db.execute(sql.format(",".join("?" * len(chunk))), (src, *chunk, since)).fetchall()
+        marks = ",".join("?" * len(chunk))
+        if seed:
+            for tid, group in itertools.groupby(db.execute(seed.format(marks), (src, *chunk, since)).fetchall(),
+                                                key=itemgetter(0)):
+                out[tid] = [r[1:] for r in group]
+        rows = db.execute(sql.format(marks), (src, *chunk, since)).fetchall()
         for tid, group in itertools.groupby(rows, key=itemgetter(0)):
-            out[tid] = [r[1:] for r in group]
+            out[tid] = out.get(tid, []) + [r[1:] for r in group]
     return out
 
 
@@ -2314,7 +2329,7 @@ def summaries(db, src, targets, now, full=True, spark=True):
         chunk = targets[i:i + BULK_CHUNK]
         tids = [t["id"] for t in chunk]
         rows = bulk_rows(db, PING_SQL, src, tids, now - 86400)
-        paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400) if full else {}
+        paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400, PATH_SEED_SQL) if full else {}
         out.update({t["id"]: summary(db, src, t, now, full, spark, rows.get(t["id"], []), paths.get(t["id"], []))
                     for t in chunk})
     return out
@@ -2361,7 +2376,7 @@ def target_detail(db, src, t, rng, now):
     segs, known = route_segments(load_paths(db, src, t["id"]))    # whole history: route letters stay stable
     vis = [{**s, "label": label(s["route"]), "hops": len(known[s["route"]]), "change": k > 0 and s["from"] >= since}
            for k, s in enumerate(segs) if s["end"] > since]
-    events = target_events(db, src, t, since, now, rows=rows)[:100]      # the same window: no second read
+    events = target_events(db, src, t, since, now, rows=rows, segs=segs)[:100]      # the same window, the same route letters
     return {"target": summary(db, src, t, now, full=False), "source": src, "from": since, "to": now, "events": events,
             "bucket": bucket, "points": bucketize(rows, bucket), "segments": vis, "step": STEP,
             "loss_warn": threshold(t, "loss_warn", LOSS_WARN), "loss_crit": threshold(t, "loss_crit", LOSS_CRIT),
@@ -2472,7 +2487,7 @@ def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, s
     ev = [{"ts": ts, "kind": "status", "target": t["id"], "source": src, "from": a, "to": b}
           for ts, a, b in status_events(zip((r[0] for r in rows), stats))]
     ev += [{"ts": s["from"], "kind": "route", "target": t["id"], "source": src, "from": label(segs[k - 1]["route"]),
-            "to": label(s["route"])} for k, s in enumerate(segs) if k > 0]
+            "to": label(s["route"])} for k, s in enumerate(segs) if k > 0 and s["from"] >= since]
     return sorted(ev, key=lambda e: -e["ts"])
 
 
@@ -2502,7 +2517,7 @@ def board(db, sources, src, targets, rng, now, seen=None):
             chunk = mine[i:i + size]
             tids = [t["id"] for t in chunk]
             rows_of = bulk_rows(db, PING_SQL, src, tids, min(start, now - 86400))
-            paths_of = bulk_rows(db, PATH_SQL, src, tids, start)
+            paths_of = bulk_rows(db, PATH_SQL, src, tids, start, PATH_SEED_SQL)
             for x in sources:    # the other sites' state over 24 h, one read each (none again if the memo has it)
                 if x != src and len(sources) > 1:
                     need = [t for t in chunk if x in probers(t, sources) and (x, t["id"]) not in seen]
