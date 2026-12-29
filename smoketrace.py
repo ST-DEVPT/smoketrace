@@ -1852,9 +1852,18 @@ def trace_detail(db, src, tid, ts, vs):
 
 SEVERITY = {"ok": 0, "warn": 1, "crit": 2, "down": 3}
 BOARD_BUCKET = {6 * 3600: 300, 86400: 900, 7 * 86400: 7200}      # heatmap cell per range: 72, 96, 84 cells
-BOARD_CACHE = {}            # (source or "all", range) -> (computed at, data version, board, its JSON)
+BOARD_CACHE = {}            # (source or "all", range) -> (computed at, data version, board, its JSON, the JSON gzipped)
+CACHE_LOCK = threading.Lock()   # the config generation and what is cached move together: see fresh_board
+METRICS_LOCK = threading.Lock()  # /metrics: one computation while several scrapers ask at once
 EDIT_LOCK = threading.Lock()
 BOARD_LOCKS = {}
+
+
+def data_version(db):
+    """What a cached answer was made from: the config's generation and each site's last round. The generation is
+    read first, so a config applied while an answer is made leaves that answer stale, never wrongly fresh."""
+    gen = CONFIG["gen"]
+    return gen, last_rounds(db)
 
 
 def status_events(points):
@@ -2043,7 +2052,10 @@ def refresh_board(src, rng):
             log(f"board {src} {rng}: {e}")
         finally:
             REFRESHING.discard(key)
-    threading.Thread(target=run, daemon=True).start()
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError:          # no thread to be had: the key must not stay in REFRESHING, or it is never made again
+        REFRESHING.discard(key)
 
 
 def warm_boards(now=None):
@@ -2377,10 +2389,19 @@ CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 
        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
-@functools.lru_cache(maxsize=8)
-def gzipped(body):
-    """A board is sent to every viewer as it is: compressed once (bytes keep their hash, so a hit costs nothing)."""
-    return gzip.compress(body, 5)
+PAGE = (None, b"", b"")     # index.html: (file's mtime, its bytes, the bytes gzipped); read again only when the file changes
+
+
+def page():
+    """The dashboard's page and its gzipped form, kept between requests."""
+    global PAGE
+    path = HERE / "index.html"
+    mtime = path.stat().st_mtime_ns
+    cur = PAGE                       # one snapshot: the bytes and their gzip are from the same read
+    if cur[0] != mtime:
+        body = path.read_bytes()
+        cur = PAGE = (mtime, body, gzip.compress(body, 5))
+    return cur[1], cur[2]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2416,7 +2437,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(401, b'{"error":"sign in"}', "application/json")
                 return self.redirect("/login")
             if u.path in ("/", "/index.html"):
-                return self.send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+                body, gz = page()
+                return self.send(200, body, "text/html; charset=utf-8", gz=gz)
             src = q.get("src") or (ALL if u.path == "/api/board" and len(self.sources) > 1 else self.sources[0])
             if src == ALL and u.path != "/api/board":
                 src = self.sources[0]           # one site's figures; the page asks for the right one
@@ -2435,7 +2457,8 @@ class Handler(BaseHTTPRequestHandler):
                 if u.path == "/api/board":
                     rng = int(q.get("range", 86400))
                     rng = rng if rng in BOARD_BUCKET else 86400
-                    return self.send(200, self.board(db, src, rng, now)[1], "application/json")
+                    _, body, gz = self.board(db, src, rng, now)
+                    return self.send(200, body, "application/json", gz=gz)
                 if u.path == "/api/minis":
                     rng = int(q.get("range", 86400))
                     ids = set(q.get("ids", "").split(",")[:150])
@@ -2524,33 +2547,36 @@ class Handler(BaseHTTPRequestHandler):
 
     @classmethod
     def fresh_board(cls, db, src, rng, now, seen=None):
-        """-> (board, its JSON) as of now, computed once per round however many ask; "all" merges every site's.
-        seen is the 24 h status memo one "all" shares across its sites' boards (see board)."""
+        """-> (board, its JSON, the JSON gzipped) as of now, computed once per round however many ask; "all" merges
+        every site's. seen is the 24 h status memo one "all" shares across its sites' boards (see board)."""
         key = (src, rng)
         seen = {} if seen is None else seen
         with BOARD_LOCKS.setdefault(key, threading.Lock()):     # many viewers, one computation
-            at, ver, data, body = BOARD_CACHE.get(key, (0, None, None, None))
-            version = last_rounds(db)
+            at, ver, data, body, gz = BOARD_CACHE.get(key, (0, None, None, None, None))
+            version = data_version(db)
             width = BOARD_BUCKET.get(rng, 900)
             moved = data is not None and data.get("start") != (now - rng) // width * width   # sites' cells must line up
             if data is None or ver != version or now - at >= STEP or moved:     # none yet, a new round, time moved
                 data = (merge_boards([cls.fresh_board(db, s, rng, now, seen)[0] for s in cls.sources]) if src == ALL
                         else board(db, cls.sources, src, cls.targets, rng, now, seen))
                 body = json.dumps(data, separators=(",", ":")).encode()
-                BOARD_CACHE[key] = (now, version, data, body)
-        return data, body
+                gz = gzip.compress(body, 5)
+                with CACHE_LOCK:       # not kept if a config was applied while this was made: its clear came first
+                    if version[0] == CONFIG["gen"]:
+                        BOARD_CACHE[key] = (now, version, data, body, gz)
+        return data, body, gz
 
     def board(self, db, src, rng, now):
         """What a viewer gets: the last board at once, and a newer one computed behind it when a round has landed.
         Only the very first board of a range makes anyone wait (a week of every site took 15 s on 555 targets)."""
         WATCHED[(src, rng)] = time.time()
-        at, ver, data, body = BOARD_CACHE.get((src, rng), (0, None, None, None))
+        at, ver, data, body, gz = BOARD_CACHE.get((src, rng), (0, None, None, None, None))
         if data is None:
             return self.fresh_board(db, src, rng, now)
-        if ver != last_rounds(db) or now - at >= STEP:
+        if ver != data_version(db) or now - at >= STEP:
             refresh_board(src, rng)
-            return data, b'{"refreshing":true,' + body[1:]     # the page asks again in a few seconds
-        return data, body
+            return data, b'{"refreshing":true,' + body[1:], None     # the page asks again in a few seconds
+        return data, body, gz
 
     def target_list(self):
         why = editable_why()
@@ -2581,8 +2607,8 @@ class Handler(BaseHTTPRequestHandler):
             field, _, msg = str(e).partition(": ")
             return self.send(400, json.dumps({"error": msg or str(e), "field": field if msg else None}).encode(),
                              "application/json")
-        for key, v in list(BOARD_CACHE.items()):
-            BOARD_CACHE[key] = (0, *v[1:])      # the boards carry the sites too: rebuilt when next asked for
+        with CACHE_LOCK:                        # the boards carry the sites too: rebuilt when next asked for
+            CONFIG["gen"] += 1
         log(f"site edited on the page: {d['name']}")
         with db_open(self.db) as db:
             self.json({"ok": True, **self.site_list(db)})
@@ -2629,9 +2655,9 @@ class Handler(BaseHTTPRequestHandler):
             given = self.headers.get("Authorization", "").removeprefix("Bearer ").encode()
             if not METRICS_TOKEN or not hmac.compare_digest(given, METRICS_TOKEN.encode()):
                 return self.send(401, b"set METRICS_TOKEN and send it as a bearer token\n", "text/plain")
-        at, ver, text = Handler.metrics_cache
-        with db_open(self.db) as db:
-            if ver != (version := last_rounds(db)) or now - at >= STEP:     # once per round, however often scraped
+        with METRICS_LOCK, db_open(self.db) as db:     # one computation however many scrape at once
+            at, ver, text = Handler.metrics_cache
+            if ver != (version := data_version(db)) or now - at >= STEP:     # once per round, however often scraped
                 text = metrics(db, self.sources, self.targets, now)
                 Handler.metrics_cache = (now, version, text)
         self.send(200, text.encode(), "text/plain; version=0.0.4")
@@ -2652,10 +2678,11 @@ class Handler(BaseHTTPRequestHandler):
     def json(self, obj):
         self.send(200, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
 
-    def send(self, code, body, ctype, cache=False):
+    def send(self, code, body, ctype, cache=False, gz=None):
+        """gz: the body already gzipped, when the caller kept it (a board, the page); else it is compressed here."""
         zipped = len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "") and not ctype.startswith("font/")
         if zipped:
-            body = gzipped(body)
+            body = gzip.compress(body, 5) if gz is None else gz
         self.send_response(code)
         if zipped:
             self.send_header("Content-Encoding", "gzip")
@@ -2896,7 +2923,7 @@ def demo_db(configured):
 
 # ---------- main ----------
 
-CONFIG = {"stamp": None, "files": [], "source": "demo", "edited": None, "args": None}
+CONFIG = {"stamp": None, "files": [], "source": "demo", "edited": None, "args": None, "gen": 0}
 
 
 def apply_config(a, cfg):
@@ -2904,7 +2931,9 @@ def apply_config(a, cfg):
     STEP, PINGS = cfg["step"], cfg["pings"]
     Handler.targets, Handler.agents, Handler.sources = cfg["targets"], cfg["agents"], [a.name, *cfg["agents"]]
     CONFIG.update(files=cfg["files"], stamp=stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"], args=a)
-    BOARD_CACHE.clear()
+    with CACHE_LOCK:                 # the generation moves before the clear: no board made under the old list survives
+        CONFIG["gen"] += 1
+        BOARD_CACHE.clear()
 
 
 def maybe_reload(a):

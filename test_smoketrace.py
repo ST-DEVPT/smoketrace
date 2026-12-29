@@ -987,7 +987,7 @@ def test_all_lines_up_its_sites():
             now = 2_000_000 // 900 * 900 + 100
             with st.db_open(db) as c:
                 old = st.board(c, st.Handler.sources, "porto", st.Handler.targets, 86400, now - 300)    # a cell before
-                st.BOARD_CACHE[("porto", 86400)] = (now - 300, st.last_rounds(c), old, b"{}")
+                st.BOARD_CACHE[("porto", 86400)] = (now - 300, st.data_version(c), old, b"{}", b"")
                 merged = st.Handler.fresh_board(c, st.ALL, 86400, now)[0]
             assert old["start"] != merged["start"]
             assert st.BOARD_CACHE[("porto", 86400)][2]["start"] == merged["start"]
@@ -1139,7 +1139,7 @@ def test_a_stale_board_is_served_while_a_new_one_is_made():
         db, srv, url = server_with(d)
         try:
             st.BOARD_CACHE.clear()
-            st.BOARD_CACHE[("local", 86400)] = (0, None, {"old": True}, b'{"old":true}')    # long out of date
+            st.BOARD_CACHE[("local", 86400)] = (0, None, {"old": True}, b'{"old":true}', None)    # long out of date
             t0 = time.time()
             assert call(url + "/api/board?range=86400&src=local") == {"refreshing": True, "old": True}   # no wait
             assert time.time() - t0 < 1
@@ -1160,7 +1160,7 @@ def test_only_watched_boards_are_kept_warm():
     try:
         st.WATCHED.clear()
         st.WATCHED.update({("all", 604800): 1000.0, ("local", 86400): 1000.0 + st.WATCH_FOR + 50})
-        st.BOARD_CACHE[("all", 604800)] = (0, None, {}, b"{}")
+        st.BOARD_CACHE[("all", 604800)] = (0, None, {}, b"{}", None)
         st.warm_boards(now=1000.0 + st.WATCH_FOR + 60)
         assert started == [("local", 86400)]                        # watched a minute ago: rebuilt
         assert ("all", 604800) not in st.WATCHED and ("all", 604800) in st.BOARD_CACHE   # idle: kept, not rebuilt
@@ -1486,6 +1486,93 @@ def test_metrics_of_a_stopped_site_have_only_status_and_last_round():
         for frozen in ("median_seconds", "loss_ratio", "jitter_seconds", "route_changes_24h"):
             assert f'smoketrace_{frozen}{{target="old",' not in text, frozen
         assert 'smoketrace_median_seconds{target="new",' in text                   # a live site keeps its figures
+
+
+def test_a_board_made_under_an_old_config_is_not_kept():
+    """A config applied while a board is made clears the cache first: that board must not land after the clear."""
+    import gzip
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "gen.db")
+        st.init_db(db, "local")
+        st.Handler.sources, st.Handler.targets = ["local"], [target("t")]
+        now = int(time.time()) // st.STEP * st.STEP
+        saved_board = st.board
+
+        def board_then_new_config(*a, **k):
+            out = saved_board(*a, **k)
+            with st.CACHE_LOCK:                       # what apply_config does, while this board is still being made
+                st.CONFIG["gen"] += 1
+                st.BOARD_CACHE.clear()
+            return out
+        st.BOARD_CACHE.clear()
+        st.board = board_then_new_config
+        try:
+            with st.db_open(db) as c:
+                st.Handler.fresh_board(c, "local", 86400, now)
+            assert ("local", 86400) not in st.BOARD_CACHE
+        finally:
+            st.board = saved_board
+            st.BOARD_CACHE.clear()
+
+
+def test_boards_keep_their_gzipped_bytes_and_no_shared_cache_for_answers():
+    import gzip
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "gzip.db")
+        st.init_db(db, "local")
+        st.Handler.sources, st.Handler.targets = ["local"], [target("t")]
+        now = int(time.time()) // st.STEP * st.STEP
+        try:
+            with st.db_open(db) as c:
+                data, body, gz = st.Handler.fresh_board(c, "local", 86400, now)
+            cached = st.BOARD_CACHE[("local", 86400)]
+            assert cached[3] == body and gzip.decompress(cached[4]) == body and gz == cached[4]
+            assert not hasattr(st, "gzipped")         # no lru_cache that one-off answers would evict boards from
+        finally:
+            st.BOARD_CACHE.clear()
+
+
+def test_a_board_that_cannot_start_its_refresh_is_not_stuck():
+    class NoThreads:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    saved = st.threading.Thread
+    st.REFRESHING.discard(("local", 86400))
+    st.threading.Thread = NoThreads
+    try:
+        st.refresh_board("local", 86400)
+        assert ("local", 86400) not in st.REFRESHING          # the next viewer asks again, rather than never
+    finally:
+        st.threading.Thread = saved
+        st.REFRESHING.discard(("local", 86400))
+
+
+def test_concurrent_scrapes_compute_metrics_once():
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved, calls = st.metrics, []
+
+        def slow_metrics(*a, **k):
+            calls.append(1)
+            time.sleep(0.3)                           # the others arrive while this one is still computing
+            return saved(*a, **k)
+        st.metrics = slow_metrics
+        st.Handler.metrics_cache = (0, None, "")
+        try:
+            def scrape():
+                urllib.request.urlopen(url + "/metrics", timeout=5).read()
+            threads = [threading.Thread(target=scrape) for _ in range(4)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            assert len(calls) == 1, len(calls)
+        finally:
+            st.metrics = saved
+            st.Handler.metrics_cache = (0, None, "")
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
