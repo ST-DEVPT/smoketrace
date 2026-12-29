@@ -999,6 +999,17 @@ def same_path(a, b):
     return len(a) == len(b) and all(x == y or x is None or y is None for x, y in zip(a, b))
 
 
+def same_route(a, b):
+    """same_path as far as both go: a trace that stops early (an outage) is not a change of route."""
+    n = min(len(a), len(b))
+    return same_path(a[:n], b[:n])
+
+
+def fuller(old, new):
+    """Does new name every hop old names? Then it can stand for the route, and it was really seen as a whole."""
+    return len(new) >= len(old) and all(y or not x for x, y in zip(old, new))
+
+
 def route_segments(traces):
     """[(ts, path key)] sorted -> (segments, known paths). Each segment: {route, from, to, end}."""
     known, segs, last = [], [], None
