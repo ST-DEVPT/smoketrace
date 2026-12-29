@@ -85,7 +85,7 @@ and reads the traceroute for you.
   </tr>
 </table>
 
-<p align="center"><img alt="A target's loss over a day: the loss bars under its latency, the route strip, and the hop where the loss starts" src="docs/loss.jpg" width="420"></p>
+<p align="center"><img alt="Two traceroute tables for a target that loses packets: the loss on each hop, and the hop where the loss starts and lasts" src="docs/loss.jpg" width="420"></p>
 
 ## Why smoketrace?
 
