@@ -2027,7 +2027,7 @@ def test_alerts():
         db, srv, url = server_with(d)
         st.Handler.targets = [target("t")]
         st.Handler.sources = ["local", "porto"]
-        alerts = st.Alerter(base + "/discord", base + "/ntfy", base + "/hook")
+        alerts = st.Alerter(base + "/discord", base + "/ntfy", base + "/hook", cooldown=0)   # rounds 0 s apart here
         st.PUBLIC_URL = "https://st.example"
         A = [hop(1, "10.0.0.1"), hop(2, "198.51.100.1", asn="AS64497"), hop(3, "10.0.0.9")]
         B = [hop(1, "10.0.0.1"), hop(2, "198.51.100.9", 20, asn="AS64498"), hop(3, "10.0.0.9", 20)]
@@ -2040,10 +2040,11 @@ def test_alerts():
                 alerts.check(db, "local")
 
             ok, lossy = [10.0] * 20, [10.0] * 15 + [None] * 5
-            rnd(0, ok, A)          # first look: remembered, nothing sent
-            rnd(1, lossy, B)       # one round of crit and a new route: not yet
+            rnd(0, ok, A)          # one round is no look yet
+            rnd(1, ok, A)          # the first full look: remembered, nothing sent
+            rnd(2, lossy, B)       # one round of crit and a new route: not yet
             assert not got
-            rnd(2, lossy, B)       # second round: both confirmed
+            rnd(3, lossy, B)       # second round: both confirmed
             for _ in range(50):
                 if len(got) >= 6:
                     break
@@ -2065,6 +2066,319 @@ def test_alerts():
             for s in (sink, srv):
                 s.shutdown()
                 s.server_close()
+
+
+def test_alert_state_is_a_table_and_copies_skip_it():
+    with tempfile.TemporaryDirectory() as d:
+        a, b = Path(d, "a.db"), new_db(d, "b.db")
+        st.init_db(a, "local")
+        st.init_db(b, "local")
+        with st.db_open(a) as db:
+            db.execute("INSERT INTO alert_state VALUES ('local', 't', 'crit', 1, '[]')")
+        st.copy_db(a, b)
+        with st.db_open(b) as db:
+            assert db.execute("SELECT COUNT(*) FROM alert_state").fetchone()[0] == 0
+
+
+# the alert rules, on a fake clock: a round every 300 s from T0, the alerter looks at `now`
+
+T0 = 1_000_200
+OK, WARN, CRIT, DOWN = [10.0] * 20, [10.0] * 18 + [None] * 2, [10.0] * 15 + [None] * 5, [None] * 20
+A_ROUTE = [hop(1, "10.0.0.1"), hop(2, "198.51.100.1"), hop(3, "10.0.0.9")]
+B_ROUTE = [hop(1, "10.0.0.1"), hop(2, "198.51.100.9"), hop(3, "10.0.0.9")]
+
+
+def alert_rig(d, **kw):
+    """A database with target `t` probed by `local`, and an Alerter whose sends are kept in a list."""
+    db = new_db(d, "a.db")
+    st.init_db(db, "local")
+    st.Handler.targets, st.Handler.sources = [target("t")], ["local", "porto"]
+    alerts = st.Alerter(webhook="http://127.0.0.1:9/none", **{"cooldown": 0, **kw})
+    sent = []
+    alerts.send = lambda ev: sent.append(ev)
+    return db, alerts, sent
+
+
+def put(db, i, rtts, hops=()):
+    ts = T0 + i * 300
+    st.store(db, *st.round_rows("local", ts, {"t": rtts}, {"t": list(hops)}), ts)
+
+
+def look(alerts, db, i):
+    with st.db_open(db) as c:
+        alerts.one(c, "local", st.Handler.targets[0], T0 + i * 300)
+
+
+def test_alert_rules_count_rounds_and_know_stale_and_first_looks():
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        put(db, 0, OK)
+        look(alerts, db, 0)                      # one round is no look at all
+        put(db, 1, OK)
+        look(alerts, db, 1)                      # the first look: remembered, nothing sent
+        look(alerts, db, 1)
+        assert sent == []
+        put(db, 2, CRIT)
+        look(alerts, db, 2)                      # one crit round, ok before: not yet
+        assert sent == []
+        look(alerts, db, 2)                      # the same round checked again: still not yet
+        assert sent == []
+        put(db, 3, CRIT)
+        look(alerts, db, 3)
+        look(alerts, db, 3)                      # the same round twice: one alert
+        assert [e["level"] for e in sent] == ["crit"]
+        put(db, 4, DOWN)
+        look(alerts, db, 4)
+        put(db, 5, CRIT)
+        look(alerts, db, 5)
+        put(db, 6, DOWN)
+        look(alerts, db, 6)
+        assert len(sent) == 1                    # crit and down alternating: nothing
+        put(db, 7, DOWN)
+        look(alerts, db, 7)                      # down twice: sent at once
+        assert [e["level"] for e in sent] == ["crit", "down"]
+        # a silent target (no round for an hour) is not an OK: no alert for it
+        look(alerts, db, 40)
+        assert len(sent) == 2
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        put(db, 0, OK)
+        put(db, 1, OK)
+        look(alerts, db, 1)                      # remembered as ok
+        look(alerts, db, 40)                     # stale: nothing, and no state change
+        put(db, 40, OK)
+        put(db, 41, OK)
+        look(alerts, db, 41)                     # ok again, and ok was announced: no "OK again"
+        assert sent == []
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        put(db, 0, CRIT)
+        put(db, 1, CRIT)
+        look(alerts, db, 1)                      # a first look that is already crit is remembered, not sent
+        assert sent == []
+
+
+def test_alert_state_is_written_only_when_it_changes():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "w.db")
+        st.init_db(db, "local")
+        k = {"status": "ok", "at": 5, "hops": [hop(1, "10.0.0.1")]}
+        with st.db_open(db) as c:
+            st.Alerter.save(c, "local", "t", k)
+            c.execute("DELETE FROM alert_state")
+            st.Alerter.save(c, "local", "t", k)                       # the same again: no write
+            assert c.execute("SELECT COUNT(*) FROM alert_state").fetchone()[0] == 0
+            k["status"] = "down"
+            st.Alerter.save(c, "local", "t", k)
+            back = st.Alerter.load(c, "local", "t")
+            assert back["status"] == "down"
+            c.execute("DELETE FROM alert_state")
+            st.Alerter.save(c, "local", "t", back)                    # what a restart reads back is known as saved
+            assert c.execute("SELECT COUNT(*) FROM alert_state").fetchone()[0] == 0
+
+
+def test_alert_state_survives_a_restart():
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        put(db, 0, OK)
+        put(db, 1, OK)
+        look(alerts, db, 1)
+        put(db, 2, DOWN)
+        put(db, 3, DOWN)                         # down while the server is stopped
+        restarted = st.Alerter(webhook="http://127.0.0.1:9/none")
+        after = []
+        restarted.send = lambda ev: after.append(ev)
+        look(restarted, db, 3)
+        assert [e["level"] for e in after] == ["down"] and after[0]["previous"] == "ok"
+        look(restarted, db, 3)
+        put(db, 4, OK)
+        put(db, 5, OK)
+        look(restarted, db, 5)
+        assert [e["level"] for e in after] == ["down", "ok"] and after[1]["previous"] == "down"
+        again = st.Alerter(webhook="http://127.0.0.1:9/none")
+        later = []
+        again.send = lambda ev: later.append(ev)
+        look(again, db, 5)                       # a second restart repeats nothing
+        assert later == []
+
+
+def test_alert_cooldown_holds_a_change_and_sends_it_if_it_still_differs():
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d, cooldown=900)
+        put(db, 0, OK)
+        put(db, 1, OK)
+        look(alerts, db, 1)                      # announced state: ok, at T0+300
+        put(db, 2, WARN)
+        put(db, 3, WARN)
+        look(alerts, db, 3)                      # 600 s after the last announcement: held
+        assert sent == []
+        put(db, 4, WARN)
+        look(alerts, db, 4)                      # 900 s: sent now, still warn
+        assert [e["level"] for e in sent] == ["warn"]
+        put(db, 5, OK)
+        put(db, 6, OK)
+        look(alerts, db, 6)                      # ok again within the cooldown: held
+        put(db, 7, WARN)
+        put(db, 8, WARN)
+        look(alerts, db, 8)                      # back to warn: what was held is nothing now
+        assert len(sent) == 1
+        put(db, 9, OK)
+        put(db, 10, OK)
+        look(alerts, db, 10)                     # the held recovery is still true: sent
+        assert [e["level"] for e in sent] == ["warn", "ok"]
+        put(db, 11, DOWN)
+        put(db, 12, DOWN)
+        look(alerts, db, 12)                     # down is never held, even within the cooldown
+        assert [e["level"] for e in sent] == ["warn", "ok", "down"]
+
+
+def test_alert_routes_ignore_an_outage_and_need_two_rounds():
+    short = [hop(1, "10.0.0.1")]                 # a trace that stopped early: an outage, not a new route
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        put(db, 0, OK, A_ROUTE)
+        put(db, 1, OK, A_ROUTE)
+        look(alerts, db, 1)
+        put(db, 2, OK, short)
+        look(alerts, db, 2)
+        put(db, 3, OK, short)
+        look(alerts, db, 3)                      # two rounds of a trace that stopped early: still no change
+        put(db, 4, OK, A_ROUTE)
+        look(alerts, db, 4)
+        assert sent == []
+        put(db, 5, OK, B_ROUTE)
+        look(alerts, db, 5)                      # one round of a new route: not yet
+        assert sent == []
+        put(db, 6, OK, B_ROUTE)
+        look(alerts, db, 6)
+        assert [e["kind"] for e in sent] == ["route"]
+
+
+def test_source_alerts_keep_their_state_in_the_table():
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        st.store(db, *st.round_rows("porto", T0, {"t": OK}, {}), T0)
+        alerts.sources(db, T0)                   # porto is seen: remembered, nothing sent
+        assert sent == []
+        alerts.sources(db, T0 + 4 * 300)         # quiet for more than 3 steps
+        assert [e["level"] for e in sent] == ["silent"]
+        restarted = st.Alerter(webhook="http://127.0.0.1:9/none")
+        after = []
+        restarted.send = lambda ev: after.append(ev)
+        restarted.sources(db, T0 + 4 * 300)      # still quiet after a restart: not again
+        assert after == []
+        st.store(db, *st.round_rows("porto", T0 + 5 * 300, {"t": OK}, {}), T0 + 5 * 300)
+        back = st.Alerter(webhook="http://127.0.0.1:9/none")   # a restart while porto is back: that is alerted
+        back.send = lambda ev: after.append(ev)
+        back.sources(db, T0 + 5 * 300)
+        assert [e["title"] for e in after] == ["Agent porto is back"]
+
+
+def test_status_event_blames_no_hop_when_the_round_lost_no_ping():
+    hops = [hop(1, "10.0.0.1"), hop(2, "198.51.100.1", 80.0), hop(3, "10.0.0.9", 80.0)]   # 2 and 3 rate-limit mtr only
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        with st.db_open(db) as c:
+            quiet = alerts.status_event(c, "local", st.Handler.targets[0],
+                                        {"status": "warn", "median": 30.0, "loss": 0.0}, "ok", hops, T0)
+            assert not any(line.startswith("Real loss") for line in quiet["lines"]), quiet["lines"]
+            lossy = alerts.status_event(c, "local", st.Handler.targets[0],
+                                        {"status": "crit", "median": 30.0, "loss": 25.0}, "ok", hops, T0)
+            assert "Real loss starts at hop 2 (198.51.100.1)" in lossy["lines"], lossy["lines"]
+
+
+def test_alert_queue_keeps_the_down_and_retries_a_429_once():
+    got, limit = [], {"on": False}
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
+            if self.path == "/hook" and limit["on"]:
+                limit["on"] = False
+                self.send_response(429)          # the next hook post: rate limited, asked to wait 0 s
+                self.send_header("Retry-After", "0")
+                self.end_headers()
+                return
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    def ev(level, n):
+        return {"kind": "status", "level": level, "previous": "ok", "source": "local", "target": "t",
+                "title": f"event {n}", "lines": ["x" * 5000], "url": None}
+
+    def wait_for(n):
+        for _ in range(400):
+            if len(got) >= n:
+                break
+            time.sleep(0.05)
+        time.sleep(0.1)
+
+    sink, base = serve(Sink)
+    try:
+        # 300 events while the worker is held: the queue keeps 200, the down survives, the oldest warns go
+        alerts = st.Alerter(webhook=base + "/hook", cooldown=0)
+        with alerts.cond:
+            alerts.send(ev("down", "down"))
+            for n in range(299):
+                alerts.send(ev("warn", n))
+        wait_for(200)
+        titles = [json.loads(b)["title"] for p, b in got if p == "/hook"]
+        assert len(titles) == 200, len(titles)
+        assert "event down" in titles and titles[-1] == "event 298" and "event 0" not in titles
+        got.clear()
+        limit["on"] = True
+        # a 429 with Retry-After is tried again; a channel that is down does not stop the others
+        alerts = st.Alerter(discord="http://127.0.0.1:9/discord", ntfy=base + "/ntfy", webhook=base + "/hook",
+                            cooldown=0)
+        alerts.send(ev("crit", "once"))
+        wait_for(3)
+        assert [p for p, _ in got] == ["/ntfy", "/hook", "/hook"], [p for p, _ in got]   # discord is down; the rest go on
+        assert json.loads(got[1][1])["title"] == json.loads(got[2][1])["title"] == "event once"
+        # Discord's limits: title 256, 6000 characters in all; ntfy's body 4000 bytes, cut on a character
+        sent_to = []
+        saved_post = st.Alerter.__dict__["post"]
+        st.Alerter.post = staticmethod(lambda url, data, headers: sent_to.append((url, data)))
+        try:
+            big = {"title": "T" * 400, "lines": ["é" * 3000, "y" * 3000], "level": "crit", "source": "local", "url": None,
+                   "ts": 0}
+            alerts.to_discord(big)
+            alerts.to_ntfy({**big, "lines": ["é" * 3000]})
+        finally:
+            st.Alerter.post = saved_post
+        embed = json.loads(sent_to[0][1])["embeds"][0]
+        assert len(embed["title"]) == 256 and len(embed["description"]) + len(embed["title"]) + len(embed["footer"]["text"]) <= 6000
+        assert len(sent_to[1][1]) <= 4000 and sent_to[1][1].decode("utf-8")       # whole characters only
+    finally:
+        sink.shutdown()
+        sink.server_close()
+
+
+def test_a_release_is_marked_as_alerted_only_once_it_is_queued():
+    saved, sent = st.ALERTS, []
+    st.ALERTS = st.Alerter(webhook="http://127.0.0.1:9/none")
+    fetch = lambda: {"version": "9.9.8", "url": None}
+
+    def broken(ev):
+        raise OSError("queue broke")
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            db = new_db(d, "q.db")
+            st.init_db(db, "local")
+            st.ALERTS.send = broken
+            try:
+                st.check_release(db, fetch)
+            except OSError:
+                pass
+            st.ALERTS.send = lambda ev: sent.append(ev)
+            st.check_release(db, fetch)          # not marked by the failed try: alerted now
+            st.check_release(db, fetch)          # marked now: not again
+            assert len(sent) == 1
+    finally:
+        st.ALERTS = saved
+        st.LATEST.update(version=None, url=None)
 
 
 # ---------- the dashboard ----------
