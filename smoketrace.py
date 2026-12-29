@@ -1967,7 +1967,7 @@ def run_main(work, server=None, path=None):
     if server:
         server.server_close()
     end = time.time() + 5
-    while (STORING or ALERTS.queue) and time.time() < end:    # an alert already remembered as sent should leave too
+    while (STORING or ALERTS.queue or ALERTS.busy) and time.time() < end:    # an alert being sent should leave too
         time.sleep(.05)
     if path:
         try:
@@ -2755,6 +2755,7 @@ class Alerter:
         self.discord, self.ntfy, self.webhook, self.routes, self.cooldown = discord, ntfy, webhook, routes, cooldown
         self.state, self.lock = {}, threading.Lock()
         self.queue, self.cond, self.worker = deque(), threading.Condition(), None   # one worker sends them, in order
+        self.busy = False           # the worker is sending the alert it took from the queue (a stop waits for it)
 
     def enabled(self):
         return bool(self.discord or self.ntfy or self.webhook)
@@ -2911,7 +2912,11 @@ class Alerter:
                 while not self.queue:
                     self.cond.wait()
                 ev = self.queue.popleft()
-            self.deliver(ev)
+                self.busy = True
+            try:
+                self.deliver(ev)
+            finally:
+                self.busy = False
 
     def deliver(self, ev):
         for name in ("discord", "ntfy", "webhook"):

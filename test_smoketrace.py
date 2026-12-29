@@ -2738,6 +2738,40 @@ def test_a_retry_after_that_is_not_a_number_is_retried():
         sink.server_close()
 
 
+def test_a_stop_waits_for_an_alert_being_sent():
+    release = threading.Event()
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            release.wait(10)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    sink, base = serve(Sink)
+    try:
+        alerts = st.Alerter(webhook=base + "/hook", cooldown=0)
+        alerts.send({"kind": "status", "level": "down", "previous": "ok", "source": "local", "target": "t",
+                     "title": "T is down", "lines": [], "url": None})
+        for _ in range(400):
+            if alerts.busy:
+                break
+            time.sleep(0.01)
+        assert alerts.busy and not alerts.queue          # taken from the queue, not yet sent: run_main waits for it
+        release.set()
+        for _ in range(400):
+            if not alerts.busy:
+                break
+            time.sleep(0.01)
+        assert not alerts.busy
+    finally:
+        release.set()
+        sink.shutdown()
+        sink.server_close()
+
+
 def test_status_event_blames_no_hop_when_the_round_lost_no_ping():
     hops = [hop(1, "10.0.0.1"), hop(2, "198.51.100.1", 80.0), hop(3, "10.0.0.9", 80.0)]   # 2 and 3 rate-limit mtr only
     with tempfile.TemporaryDirectory() as d:
