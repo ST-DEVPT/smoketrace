@@ -105,6 +105,22 @@ def test_a_bad_name_blanks_only_its_own_target():
         st.PINGS = st.DEFAULT_PINGS
 
 
+def test_a_typo_in_the_targets_file_keeps_the_last_good_config():
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.ini")
+        f.write_text("[Lan]\nRouter = 192.168.1.1\n", encoding="utf-8")
+        a = args(targets=f)
+        st.apply_config(a, st.load_config(a))
+        assert [t["id"] for t in st.Handler.targets] == ["lan-router"]
+        for n, bad in enumerate([b"[Lan]\nRouter = 192.168.1.1\nfoo\n",          # a line without =
+                                 b"[Lan]\nRouter = 1.1.1.1\nRouter = 2.2.2.2\n",  # a duplicate name
+                                 b"[Lan]\nRouter = \xff\xfe\n"]):                 # not UTF-8
+            f.write_bytes(bad)
+            os.utime(f, (5000 + n, 5000 + n))
+            st.maybe_reload(a)                  # logged, not raised: the round goes on
+            assert [t["id"] for t in st.Handler.targets] == ["lan-router"], bad
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)

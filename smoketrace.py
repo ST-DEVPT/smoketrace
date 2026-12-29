@@ -148,7 +148,11 @@ def load_targets(path):
     """INI file: [Group] sections, one `Name = host` per line (or tcp://host:port, dns://server/name)."""
     cp = configparser.ConfigParser(delimiters=("=",), inline_comment_prefixes=("#", ";"), interpolation=None)
     cp.optionxform = str
-    if not cp.read(path, encoding="utf-8"):
+    try:
+        found = cp.read(path, encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError) as e:     # a typo must not escape as a traceback every round
+        raise SystemExit(f"{path}: {e}")
+    if not found:
         raise SystemExit(f"no targets file: {path}")
     targets, seen = [], set()
     for group in cp.sections():
@@ -2870,7 +2874,7 @@ def maybe_reload(a):
         return
     try:
         cfg = load_config(a)
-    except SystemExit as e:
+    except (SystemExit, Exception) as e:       # any failure keeps the last good config running
         CONFIG["stamp"] = stamp(CONFIG["files"])     # do not retry the same broken edit every round
         log(f"config not reloaded, keeping the last one: {e}")
         return
