@@ -1417,6 +1417,59 @@ def test_copy_between_databases():
                 assert st.last_rounds(db) == {"local": 600}
 
 
+class Counting:
+    """Stands in for a database connection and counts the statements run through it."""
+
+    def __init__(self, db):
+        self.db, self.calls = db, 0
+
+    def execute(self, sql, params=()):
+        self.calls += 1
+        return self.db.execute(sql, params)
+
+
+def seeded_fleet(db, sources, targets, rounds):
+    """Every source's last rounds for every target, all through one shared hop: a few hops change route."""
+    now = int(time.time()) // st.STEP * st.STEP
+    for name in sources:
+        for k in range(rounds):
+            ts = now - k * st.STEP
+            pings = {t["id"]: [10.0 + i % 3] * 4 for i, t in enumerate(targets)}
+            traces = {t["id"]: [hop(1, "10.0.0.1"), hop(2, f"10.9.{k % 2}.1")] for t in targets}
+            st.store(db, *st.round_rows(name, ts, pings, traces), ts)
+    return now
+
+
+def test_board_reads_in_bulk():
+    """250 targets, 3 sites: a board reads in chunks of targets (about sites x targets / 100 statements, not sites
+    squared), and the merged board is the same as one statement per target gives (BULK = 1)."""
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "bulk.db")
+        st.init_db(db, "local")
+        sources = ["local", "porto", "braga"]
+        targets = [target(f"t{i:03d}") for i in range(250)]
+        st.Handler.sources, st.Handler.targets = sources, targets
+        now = seeded_fleet(db, sources, targets, 12)
+        chunks = math.ceil(len(targets) / 100)          # the chunk size the reads use
+        saved = getattr(st, "BULK_CHUNK", 100)
+        try:
+            with st.db_open(db) as c:
+                one = Counting(c)
+                st.board(one, sources, "local", targets, 86400, now)
+                assert one.calls <= 4 * chunks + 12, one.calls               # its pings and routes, and two sites' 24 h
+                st.BOARD_CACHE.clear()
+                counted = Counting(c)
+                merged = st.Handler.fresh_board(counted, st.ALL, 86400, now)[0]
+                assert counted.calls <= len(sources) * 4 * chunks + 30, counted.calls
+                st.BOARD_CACHE.clear()
+                st.BULK_CHUNK = 1                                             # one statement per target: the old reads
+                per_target = st.Handler.fresh_board(c, st.ALL, 86400, now)[0]
+                assert per_target == merged
+        finally:
+            st.BULK_CHUNK = saved
+            st.BOARD_CACHE.clear()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

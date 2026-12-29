@@ -24,6 +24,7 @@ import functools
 import hashlib
 import hmac
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -47,6 +48,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
+from operator import itemgetter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -1721,19 +1723,49 @@ def last_trace(db, src, tid):
     return json.loads(row[0]) if row else []
 
 
-def summary(db, src, t, now, full=True):
-    rows = db.execute("SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
-                      (src, t["id"], now - 86400)).fetchall()
+BULK_CHUNK = 100            # targets per "target IN (...)" read: one statement per chunk, not per target
+PING_SQL = "SELECT target, ts, median, loss, jitter FROM ping WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
+PATH_SQL = "SELECT target, ts, path FROM path WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
+
+
+def bulk_rows(db, sql, src, tids, since):
+    """{target: [row without the target]} for many targets, a statement per BULK_CHUNK targets. Targets with no
+    rows are missing from the result."""
+    out = {}
+    for i in range(0, len(tids), BULK_CHUNK):
+        chunk = tids[i:i + BULK_CHUNK]
+        rows = db.execute(sql.format(",".join("?" * len(chunk))), (src, *chunk, since)).fetchall()
+        for tid, group in itertools.groupby(rows, key=itemgetter(0)):
+            out[tid] = [r[1:] for r in group]
+    return out
+
+
+def summary(db, src, t, now, full=True, spark=True, rows=None, paths=None):
+    """One target as one source sees it: status, last round, figures, and (full) its routes over 24 h.
+    rows and paths are the 24 h reads when the caller has them already (see summaries)."""
+    if rows is None:
+        rows = db.execute("SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
+                          (src, t["id"], now - 86400)).fetchall()
     last_ts, med, loss, jit = rows[-1] if rows else (None, None, None, None)
     meds = [r[1] for r in rows if r[1] is not None]
     base = statistics.median(meds) if meds else None
     out = {**t, "status": status_of(now, last_ts, med, loss, base, t), "last_ts": last_ts,
            "median": med, "loss": loss, "jitter": jit, "baseline": base}
     if full:
-        segs, _ = route_segments(load_paths(db, src, t["id"], now - 86400))
-        out.update(route_changes=max(0, len(segs) - 1), last_change=segs[-1]["from"] if len(segs) > 1 else None,
-                   spark=[[ts, None if m is None else round(m, 2), l] for ts, m, l, _ in rows])
+        segs, _ = route_segments(load_paths(db, src, t["id"], now - 86400) if paths is None else paths)
+        out.update(route_changes=max(0, len(segs) - 1), last_change=segs[-1]["from"] if len(segs) > 1 else None)
+    if spark:
+        out["spark"] = [[ts, None if m is None else round(m, 2), l] for ts, m, l, _ in rows]
     return out
+
+
+def summaries(db, src, targets, now, full=True, spark=True):
+    """summary() of each target, the reads for all of them in chunks: {target id: summary}."""
+    tids = [t["id"] for t in targets]
+    rows = bulk_rows(db, PING_SQL, src, tids, now - 86400)
+    paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400) if full else {}
+    return {t["id"]: summary(db, src, t, now, full, spark, rows.get(t["id"], []), paths.get(t["id"], []))
+            for t in targets}
 
 
 def probers(t, sources):
@@ -1748,16 +1780,17 @@ def targets_for(name):
 
 def overview(db, sources, src, targets, now):
     last = last_rounds(db)
-    rows = []
-    for t in targets:
-        who = probers(t, sources)
-        if src not in who:
-            continue
-        row = summary(db, src, t, now)
+    mine = [t for t in targets if src in probers(t, sources)]
+    rows = summaries(db, src, mine, now)
+    if len(sources) > 1:      # each other site's status per target, one chunked read per site
+        theirs = {x: {tid: s["status"] for tid, s in summaries(
+            db, x, [t for t in mine if x in probers(t, sources)], now, full=False, spark=False).items()}
+            for x in sources if x != src}
+    for t in mine:
+        row = rows[t["id"]]
         if len(sources) > 1:
-            row["by_source"] = {s: summary(db, s, t, now, full=False)["status"] for s in who}
-        rows.append(row)
-    return {"now": now, "step": STEP, "source": src, "targets": rows, "auth": bool(PASSWORD),
+            row["by_source"] = {s: row["status"] if s == src else theirs[s][t["id"]] for s in probers(t, sources)}
+    return {"now": now, "step": STEP, "source": src, "targets": [rows[t["id"]] for t in mine], "auth": bool(PASSWORD),
             "sources": [{"name": s, "last_ts": last.get(s)} for s in sources]}
 
 
@@ -1776,7 +1809,7 @@ def target_detail(db, src, t, rng, now):
     segs, known = route_segments(load_paths(db, src, t["id"]))    # whole history: route letters stay stable
     vis = [{**s, "label": label(s["route"]), "hops": len(known[s["route"]]), "change": k > 0 and s["from"] >= since}
            for k, s in enumerate(segs) if s["end"] > since]
-    events = target_events(db, src, t, since, now)[:100]
+    events = target_events(db, src, t, since, now, rows=rows)[:100]      # the same window: no second read
     return {"target": summary(db, src, t, now, full=False), "source": src, "from": since, "to": now, "events": events,
             "bucket": bucket, "points": bucketize(rows, bucket), "segments": vis, "step": STEP,
             "loss_warn": threshold(t, "loss_warn", LOSS_WARN), "loss_crit": threshold(t, "loss_crit", LOSS_CRIT),
@@ -1887,21 +1920,30 @@ def status_now(rows, now, t):
     return status_of(now, last_ts, med, loss, base, t), last_ts, med, loss, jit, base
 
 
-def board(db, sources, src, targets, rng, now):
+def board(db, sources, src, targets, rng, now, seen=None):
     """Everything the dashboard shows in one compact answer: per target its state now and one heatmap row
     (severity per cell as a string, medians, worst loss, cells where the route changed), the problems and
-    the hop they share, and the timeline."""
+    the hop they share, and the timeline. seen: (source, target) -> status now, shared by the boards of one "all"."""
+    seen = {} if seen is None else seen
     width = BOARD_BUCKET.get(rng, 900)
     start = (now - rng) // width * width
     nb = math.ceil((now - start) / width)
     out, events, problems, fleet = [], [], [], [[] for _ in range(nb)]
-    q = "SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts"
-    for t in targets:
-        who = probers(t, sources)
-        if src not in who:
-            continue
-        rows = db.execute(q, (src, t["id"], min(start, now - 86400))).fetchall()
+    mine = [t for t in targets if src in probers(t, sources)]
+    tids = [t["id"] for t in mine]
+    rows_of = bulk_rows(db, PING_SQL, src, tids, min(start, now - 86400))
+    paths_of = bulk_rows(db, PATH_SQL, src, tids, start)
+    if len(sources) > 1:      # the other sites' state over 24 h, one read each (none again if the memo has it)
+        for x in sources:
+            if x != src:
+                need = [t for t in mine if x in probers(t, sources) and (x, t["id"]) not in seen]
+                got = bulk_rows(db, PING_SQL, x, [t["id"] for t in need], now - 86400)
+                for t in need:
+                    seen[x, t["id"]] = status_now(got.get(t["id"], []), now, t)[0]
+    for t in mine:
+        rows = rows_of.get(t["id"], [])
         st, last_ts, med, loss, jit, base = status_now(rows, now, t)
+        seen[src, t["id"]] = st
         rows = [r for r in rows if r[0] >= start]
         status = status_fn(t, base)
         stats = [status(m, l) for _, m, l, _ in rows]
@@ -1915,7 +1957,7 @@ def board(db, sources, src, targets, rng, now):
                 closs[i] = l
             if m is not None:
                 cmed[i].append(m)
-        segs, _ = route_segments(load_paths(db, src, t["id"], start))
+        segs, _ = route_segments(paths_of.get(t["id"], []))
         changes = [sg["from"] for k, sg in enumerate(segs) if k > 0]
         meds = []
         for i, c in enumerate(cmed):
@@ -1925,10 +1967,7 @@ def board(db, sources, src, targets, rng, now):
                 fleet[i].append(v)
         evs = target_events(db, src, t, start, now, rows, segs, base, stats)
         events += evs
-        by = None
-        if len(sources) > 1:
-            by = {x: (st if x == src else status_now(db.execute(q, (x, t["id"], now - 86400)).fetchall(), now, t)[0])
-                  for x in who}
+        by = {x: seen[x, t["id"]] for x in probers(t, sources)} if len(sources) > 1 else None
         out.append({"id": t["id"], "name": t["name"], "group": t["group"], "host": t["host"], "probe": t["probe"],
                     "port": t["port"], "lookup": t["lookup"], "status": st, "last_ts": last_ts, "median": med,
                     "loss": loss, "jitter": jit, "baseline": base, "route_changes": len(changes),
@@ -2070,7 +2109,9 @@ def compare(db, sources, t, rng, now):
     bucket = STEP * max(1, math.ceil(rng / MAX_POINTS / STEP))
     out = []
     for src in probers(t, sources):
-        rows = db.execute("SELECT ts, median, loss, jitter, rtts FROM ping WHERE source=? AND target=? AND ts>=? "
+        # rounds are bucketed by their pooled replies only above one step: below it the stored median is used as it is
+        rtts = "rtts" if bucket > STEP else "'[]'"
+        rows = db.execute(f"SELECT ts, median, loss, jitter, {rtts} FROM ping WHERE source=? AND target=? AND ts>=? "
                           "ORDER BY ts", (src, t["id"], since)).fetchall()
         out.append({"name": src, "points": [[p[0], p[1], p[2]] for p in bucketize(rows, bucket)]})
     return {"from": since, "to": now, "bucket": bucket, "sources": out}
@@ -2091,15 +2132,18 @@ def metrics(db, sources, targets, now):
         "last_round_timestamp_seconds": ("gauge", "When the last round was taken"),
     }
     values = {k: [] for k in series}
+    sums = {src: summaries(db, src, [t for t in targets if src in probers(t, sources)], now, spark=False)
+            for src in sources}
     for t in targets:
         for src in probers(t, sources):
-            s = summary(db, src, t, now)
+            s = sums[src][t["id"]]
             l = lab(target=t["id"], name=t["name"], group=t["group"], host=t["host"], probe=t["probe"], source=src)
-            for key, v in (("median_seconds", s["median"] and s["median"] / 1000),
-                           ("loss_ratio", s["loss"] is not None and s["loss"] / 100),
-                           ("jitter_seconds", s["jitter"] and s["jitter"] / 1000),
-                           ("status", STATUS_CODE[s["status"]]), ("route_changes_24h", s["route_changes"]),
-                           ("last_round_timestamp_seconds", s["last_ts"])):
+            # a site that has stopped (status stale) keeps its status and last round, not its frozen figures
+            figures = () if s["status"] == "stale" else (
+                ("median_seconds", s["median"] and s["median"] / 1000),
+                ("loss_ratio", s["loss"] is not None and s["loss"] / 100),
+                ("jitter_seconds", s["jitter"] and s["jitter"] / 1000), ("route_changes_24h", s["route_changes"]))
+            for key, v in (("status", STATUS_CODE[s["status"]]), *figures, ("last_round_timestamp_seconds", s["last_ts"])):
                 if v is not None and v is not False:
                     values[key].append(f"smoketrace_{key}{{{l}}} {float(v):g}")
     out = []
@@ -2479,17 +2523,19 @@ class Handler(BaseHTTPRequestHandler):
         self.json({"ok": True})
 
     @classmethod
-    def fresh_board(cls, db, src, rng, now):
-        """-> (board, its JSON) as of now, computed once per round however many ask; "all" merges every site's."""
+    def fresh_board(cls, db, src, rng, now, seen=None):
+        """-> (board, its JSON) as of now, computed once per round however many ask; "all" merges every site's.
+        seen is the 24 h status memo one "all" shares across its sites' boards (see board)."""
         key = (src, rng)
+        seen = {} if seen is None else seen
         with BOARD_LOCKS.setdefault(key, threading.Lock()):     # many viewers, one computation
             at, ver, data, body = BOARD_CACHE.get(key, (0, None, None, None))
             version = last_rounds(db)
             width = BOARD_BUCKET.get(rng, 900)
             moved = data is not None and data.get("start") != (now - rng) // width * width   # sites' cells must line up
             if data is None or ver != version or now - at >= STEP or moved:     # none yet, a new round, time moved
-                data = (merge_boards([cls.fresh_board(db, s, rng, now)[0] for s in cls.sources]) if src == ALL
-                        else board(db, cls.sources, src, cls.targets, rng, now))
+                data = (merge_boards([cls.fresh_board(db, s, rng, now, seen)[0] for s in cls.sources]) if src == ALL
+                        else board(db, cls.sources, src, cls.targets, rng, now, seen))
                 body = json.dumps(data, separators=(",", ":")).encode()
                 BOARD_CACHE[key] = (now, version, data, body)
         return data, body
