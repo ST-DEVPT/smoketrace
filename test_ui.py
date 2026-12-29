@@ -559,6 +559,62 @@ with sync_playwright() as p:
     b.close()
 
 
+# ---------- words and numbers (5): both languages carry the same keys, the Portuguese numbers and plurals, names for every group and dialog ----------
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    errors = []
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + "if (!sessionStorage.getItem('w5')) { sessionStorage.setItem('w5', '1'); localStorage.setItem('lang', 'en'); localStorage.setItem('theme', 'dark'); localStorage.setItem('src', 'all'); }")
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    r = pg.evaluate("""(() => { const e = I18N.en, p = I18N.pt;
+      const same = Object.keys(e).sort().join() === Object.keys(p).sort().join();
+      const arity = Object.keys(e).filter(k => typeof e[k] === 'function' && typeof p[k] === 'function' && e[k].length !== p[k].length);
+      return [same, arity]; })()""")
+    check("both languages have the same keys, with the same arguments", r == [True, []], r)
+    gone = ["degraded", "degradedS", "latencyS", "worst", "vantage", "lastRound", "routeChanged", "cAge", "cHop", "sKind", "worstAt", "rmapNow", "rmapBefore", "groupCell"]
+    check("no key nothing reads is left", not any(k in I18N.get("en", {}) for k in gone) if False else pg.evaluate(f"{json.dumps(gone)}.every(k => !(k in I18N.en) && !(k in I18N.pt))"))
+    check("one target is answered in the singular", pg.evaluate("[I18N.en.fBad(1, 5), I18N.en.fClear(1, '')]") == ["<b>1 of 5 targets needs attention.</b>", "The target answers normally."])
+    check("the Portuguese singular agrees too", pg.evaluate("[I18N.pt.fBad(1, 5), I18N.pt.fClear(1, '')]") == ["<b>1 de 5 alvos precisa de atenção.</b>", "O alvo responde normalmente."])
+    check("the Portuguese error is not English", "HTTP" not in pg.evaluate("I18N.pt.httpErr(500)"))
+    check("the search field and the groups are named", pg.evaluate("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label')]") == ["Search", "Groups"])
+    check("the groups of the page are named: view, colour, range", pg.evaluate("[...document.querySelectorAll('[role=group]')].every(g => g.getAttribute('aria-label'))"))
+    check("the update and target dialogs are named", pg.evaluate("[$('#tdlg').getAttribute('aria-labelledby'), $('#udlg').getAttribute('aria-labelledby')]") == ["tdlgT", "udlgT"])
+
+    # the overview with no targets points at Add target when a target can be added
+    pg.evaluate("S.b = {...S.b, targets: [], editable: true}; renderDash();")
+    check("no targets yet: the empty overview offers Add target", pg.evaluate("!!document.querySelector('#view .empty [data-act=tadd]')"))
+    pg.reload()
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+
+    # the AS name of a block is the one from its own trace, not the main one
+    r = pg.evaluate("""(() => { S.trace = { asn_names: { AS64500: 'AS64500 - Alpha Net' }, ptr_names: {} };
+      const own = ipCell({ ip: '10.0.0.1', asn: 'AS64500' }, '', { asn_names: { AS64500: 'AS64500 - Beta Net' }, ptr_names: {} });
+      return [own.includes('Beta Net'), own.includes('Alpha Net')]; })()""")
+    check("a site's AS name comes from its own traceroute", r == [True, False], r)
+
+    # Portuguese: one place for the decimal sign, the words of the page in Portuguese
+    ctx.close()
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW + "localStorage.setItem('lang', 'pt'); localStorage.setItem('theme', 'dark'); localStorage.setItem('src', 'all'); localStorage.setItem('view', 'heat');")
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+    r = pg.evaluate("[ms(12.5), ms(1.5), pct(0.5), fmtTick(2.5)]")
+    check("Portuguese numbers use the decimal comma", r[:2] == ["12,5", "1,50"] and r[2].startswith("0,5") and r[3] == "2,5", r)
+    check("Portuguese: the search, the groups and the view are named in Portuguese",
+          pg.evaluate("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label'), $('[data-view]').closest('[role=group]').getAttribute('aria-label')]") == ["Pesquisar", "Grupos", "Vista"])
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#trace h2')")
+    check("Portuguese: the traceroute heading is the same name", pg.text_content("#trace h2") == "Traceroute · mtr")
+    check("no page errors", not errors, errors)
+    ctx.close()
+    b.close()
+
+
 # ---------- the targets page: its own server on a temporary targets.ini, with a password ----------
 import argparse  # noqa: E402
 import json  # noqa: E402

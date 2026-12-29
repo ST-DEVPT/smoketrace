@@ -420,8 +420,8 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
     <a class="brand" href="#/"><svg width="22" height="22" viewBox="0 0 18 18" aria-hidden="true"><path d="M1 12c2.5 0 2.5-6 5-6s2.5 8 5 8 2.5-10 5-10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>smoketrace</a>
     <button class="side-menu" data-act="drawer" id="menuBtn" aria-expanded="false"></button>
   </div>
-  <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m11 11 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" autocomplete="off" spellcheck="false" aria-label="Search"><kbd>/</kbd></label>
-  <nav id="tree" aria-label="Groups"></nav>
+  <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m11 11 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+  <nav id="tree"></nav>
   <div class="upd" id="upd" hidden></div>
   <div class="side-foot"><a id="ver" class="ver" target="_blank" rel="noopener" hidden></a><button data-act="lang" id="lang"></button><button data-act="theme" id="themeBtn"></button><span class="grow"></span><form method="post" action="/logout" id="out" hidden><button class="linkish"></button></form></div>
 </aside>
@@ -430,8 +430,8 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
   <div id="view"></div>
 </main>
 <div class="tip" id="tip" hidden></div>
-<dialog class="tdlg" id="tdlg"></dialog>
-<dialog class="tdlg" id="udlg"></dialog>
+<dialog class="tdlg" id="tdlg" aria-labelledby="tdlgT"></dialog>
+<dialog class="tdlg" id="udlg" aria-labelledby="udlgT"></dialog>
 
 <script>
 "use strict";
@@ -457,10 +457,10 @@ const I18N = {
     search: "Target, group or IP", groups: "Groups", all: "All targets", seenFrom: "Seen from", allSites: "All", allSitesT: "every site: each target shows the site where it is worst", allSitesS: "every site", overview: "Overview", targetsH: "Targets",
     nTargets: n => pl(n, "target", "targets"), reporting: (a, b) => `${a} of ${b} sites reporting`, lastRoundAgo: a => `last round ${a}`, every: d => `a round every ${d}`, traceEvery: d => `traceroutes every ${d}`,
     colourBy: "Colour by", usualK: "Usual", menu: "Groups",
-    health: "OK", downK: "Down", degraded: "Degraded", noDataK: "No data", degradedS: (w, c) => `${w} warning · ${c} critical`,
-    latency: "Median latency", latencyS: "median of the targets shown", worst: "Worst loss", none: "none",
-    routes: "Route changes", routesS: n => `${pl(n, "target", "targets")} moved`, vantage: "Vantage points",
-    lastRound: "Last round", status: "Status", routeChanged: "Route changed", sortBy: "Sort", grouped: "By group",
+    health: "OK", downK: "Down", noDataK: "No data",
+    latency: "Median latency", none: "none",
+    routes: "Route changes", routesS: n => `${pl(n, "target", "targets")} moved`,
+    status: "Status", sortBy: "Sort", grouped: "By group",
     sSev: "Severity", sName: "Name", sLat: "Latency", sLoss: "Loss", sJit: "Jitter", sBase: "Above usual", sRc: "Route changes",
     vHeat: "Heatmap", vTable: "Table", vCards: "Cards", shown: (a, b) => a === b ? pl(a, "target", "targets") : `${a} of ${b} targets`, clear: "Clear filters",
     heatTitle: "Health over time", mStatus: "Status", mLat: "Latency", mLoss: "Loss", routeTick: "route changed", noDataCell: "no data", usual: "usual",
@@ -471,10 +471,10 @@ const I18N = {
     cluster: (n, ip) => `${n} targets point at the same hop: ${ip}`, clusterS: "Start with that hop.",
     localT: s => `Most problems are only seen from ${s}`, localS: "The other sites reach these targets, so look near this site's uplink.",
     filterThem: "Show only these", quiet: s => `${s} stopped reporting`, back: s => `${s} reports again`,
-    cMedian: "Median", cJitter: "Jitter", cLoss: "Loss", cTarget: "Target", cGroup: "Group", cStrip: "History", cRoutes: "Routes", cSeen: "Seen from", cAge: "Last round",
+    cMedian: "Median", cJitter: "Jitter", cLoss: "Loss", cTarget: "Target", cGroup: "Group", cStrip: "History", cRoutes: "Routes", cSeen: "Seen from",
     above: d => `+${d} over usual`, noTargetsT: "No targets yet", noTargetsB: "Add targets to <code>targets.ini</code> (or point SMOKEPING_CONFIG at SmokePing's config).",
     noMatchT: "No target matches", loadMore: n => `Show ${n} more`, cellAt: (a, b) => `${a} – ${b}`,
-    groupCell: "targets", membersBad: n => `${pl(n, "target", "targets")} not OK`, picked: n => `${pl(n, "target", "targets")} picked`,
+    membersBad: n => `${pl(n, "target", "targets")} not OK`, picked: n => `${pl(n, "target", "targets")} picked`,
     rangeAria: "Time range", compare: "Compare sites",
     chartTitle: "Latency, loss and route", rawTitle: "Data as a table", loading: "Loading…",
     base: b => `usual ${b}`, noBase: "no baseline yet", jitterSub: "mean |Δ| between replies", lossSub: n => `last round · ${n} pings`,
@@ -482,6 +482,7 @@ const I18N = {
     smoke: n => `Spread of the ${n} pings`, lossLt: c => `Loss < ${c}`, routesL: "Routes", lossAxis: "loss", routeAxis: "route",
     waiting: "No rounds yet. The first one arrives within 5 min.", noData: "No data", minMax: "Min – max", clickTrace: "Click for the traceroute",
     same: "= same", changed: "changed", added: "+ new", removed: "− gone", unknown: "? silent", sameHop: "same hop",
+    rateLimit: "rate-limit", traceroute: "Traceroute · mtr", viewAria: "View", searchAria: "Search", httpErr: n => `HTTP ${n}`,
     rlTip: "This router drops some of its own replies and the hops after it lose nothing, so it is rate-limiting ICMP. Traffic through it is not lost.",
     realTip: "Loss starts at this hop and carries on to the destination, so the fault is here or on the link into it.",
     silentTip: "Did not answer ICMP (normal for many routers)", realStarts: "loss starts here",
@@ -490,7 +491,7 @@ const I18N = {
     stuck: (h, ip) => `The traceroute stops after hop ${h} (${ip}) and never reaches the destination.`,
     noPrev: "No previous traceroute.", sameHops: "Same hops", dest: "destination", now: "Now", before: "Before", goLatest: "go to the latest", latest: "latest",
     fallback: "This target has never changed route, so this compares with the previous round.",
-    cAvg: "Average", cSd: "Std dev", cDelta: "Δ average", cHop: "Hop", cTime: "Time", cMin: "Min", cMax: "Max",
+    cAvg: "Average", cSd: "Std dev", cDelta: "Δ average", cTime: "Time", cMin: "Min", cMax: "Max",
     foot: "Loss on one hop that the next hops do not share is ICMP rate-limiting. Real loss starts at a hop and carries on to the destination.",
     hopsTitle: "Latency by hop", hopsNow: "now", hopsBefore: "before", events: "Events", noTargetEvents: "No status or route change in this range.",
     hopsChanged: n => pl(n, "hop changed", "hops changed"), nNew: n => `${n} new`, nGone: n => `${n} gone`, nSilent: n => `${n} silent`, asChanged: "AS path changed",
@@ -506,7 +507,7 @@ const I18N = {
     uSlow: "No new version after 5 minutes: check the updater's log.", uFail: e => `The update was not asked for: ${e}`,
     uClose: "Close", sVer: "Version", sOld: v => `Not on the server's version (v${v}): update this site`, sNoVer: "older than 0.15",
     noReply: "No reply", releaseNotes: "What changed in this version",
-    sitesNav: "Sites", sSite: "Site", sKind: "Kind", sIp: "Public address", sNet: "Network", sCountry: "Country", sPlace: "Place",
+    sitesNav: "Sites", sSite: "Site", sIp: "Public address", sNet: "Network", sCountry: "Country", sPlace: "Place",
     sCount: n => pl(n, "site", "sites"), sLast: "Last round", sTargets: "Targets", sNote: "Note", sProvider: "Provider",
     sLocal: "this server", sPush: "agent, pushes", sPull: "agent, pulled",
     sLede: "Each site finds its own public address once an hour (one DNS question to Google's name servers); the network and country it is announced from come from Team Cymru. Type a place, a country or a provider where what was found is wrong.",
@@ -534,8 +535,8 @@ const I18N = {
     tMoveIni: "Saving copies the list to targets.json; edits to targets.ini are not read after that.",
     tMoveSmokeping: "Saving copies SmokePing's targets to targets.json; changes to SmokePing's Targets are not read after that.",
     tFirst: "Add the first one with “Add target”.", tOpen: "Add them on the Targets page.",
-    fClear: (n, s) => s ? `All ${n} targets answer normally from ${s}.` : `All ${n} targets answer normally.`,
-    fBad: (b, n) => `<b>${b} of ${n} targets need attention.</b>`,
+    fClear: (n, s) => n === 1 ? (s ? `The target answers normally from ${s}.` : "The target answers normally.") : s ? `All ${n} targets answer normally from ${s}.` : `All ${n} targets answer normally.`,
+    fBad: (b, n) => `<b>${b} of ${n} targets ${b === 1 ? "needs" : "need"} attention.</b>`,
     fCluster: (n, w, loss) => loss ? `${n} of them lose packets at ${w}.` : `${n} of them stop answering after ${w}.`,
     fLocal: s => `Most are only seen from ${s}, so look near that site's uplink.`,
     fStale: d => `No round has arrived for ${d}.`,
@@ -544,10 +545,9 @@ const I18N = {
     dSlow: (d, b) => `${d} ms slower than its usual ${b}.`, dMoved: (l, when) => `On route ${l} since ${when}.`,
     dOk: (m, b) => b ? `Answering normally at ${m}; its usual is ${b}.` : `Answering normally at ${m}.`, dStale: d => `No data for ${d}.`,
     hopW: (n, ip, as) => `hop ${n} (${ip}${as ? ", " + as : ""})`,
-    okOf: n => `of ${n}`, medianOf: m => `median ${m}`, worstAt: (n, p) => `${n} at ${p}`, refresh: "Refresh now",
+    okOf: n => `of ${n}`, medianOf: m => `median ${m}`, refresh: "Refresh now",
     searchChip: q => `Search “${q}”`, pickedChip: n => pl(n, "target picked", "targets picked"), remove: "Remove",
     offlineAt: a => `Can't reach smoketrace. The figures below are from ${a}.`,
-    rmapNow: "now", rmapBefore: "before",
   },
   pt: {
     ok: "OK", warn: "Aviso", crit: "Crítico", down: "Em baixo", stale: "Sem dados",
@@ -556,10 +556,10 @@ const I18N = {
     search: "Alvo, grupo ou IP", groups: "Grupos", all: "Todos os alvos", seenFrom: "Visto de", allSites: "Todos", allSitesT: "todos os locais: cada alvo mostra o local onde está pior", allSitesS: "todos os locais", overview: "Visão geral", targetsH: "Alvos",
     nTargets: n => pl(n, "alvo", "alvos"), reporting: (a, b) => `${a} de ${b} locais a reportar`, lastRoundAgo: a => `última ronda ${a}`, every: d => `uma ronda a cada ${d}`, traceEvery: d => `traceroutes a cada ${d}`,
     colourBy: "Cor por", usualK: "Normal", menu: "Grupos",
-    health: "OK", downK: "Em baixo", degraded: "Degradados", noDataK: "Sem dados", degradedS: (w, c) => `${w} aviso · ${c} crítico`,
-    latency: "Latência mediana", latencyS: "mediana dos alvos mostrados", worst: "Pior perda", none: "nenhuma",
-    routes: "Mudanças de rota", routesS: n => pl(n, "alvo mudou", "alvos mudaram"), vantage: "Pontos de medida",
-    lastRound: "Última ronda", status: "Estado", routeChanged: "Rota mudou", sortBy: "Ordenar", grouped: "Por grupo",
+    health: "OK", downK: "Em baixo", noDataK: "Sem dados",
+    latency: "Latência mediana", none: "nenhuma",
+    routes: "Mudanças de rota", routesS: n => pl(n, "alvo mudou", "alvos mudaram"),
+    status: "Estado", sortBy: "Ordenar", grouped: "Por grupo",
     sSev: "Gravidade", sName: "Nome", sLat: "Latência", sLoss: "Perda", sJit: "Jitter", sBase: "Acima do normal", sRc: "Mudanças de rota",
     vHeat: "Heatmap", vTable: "Tabela", vCards: "Cartões", shown: (a, b) => a === b ? pl(a, "alvo", "alvos") : `${a} de ${b} alvos`, clear: "Limpar filtros",
     heatTitle: "Saúde ao longo do tempo", mStatus: "Estado", mLat: "Latência", mLoss: "Perda", routeTick: "rota mudou", noDataCell: "sem dados", usual: "normal",
@@ -570,10 +570,10 @@ const I18N = {
     cluster: (n, ip) => `${n} alvos apontam para o mesmo salto: ${ip}`, clusterS: "Comece por esse salto.",
     localT: s => `A maioria dos problemas só se vê a partir de ${s}`, localS: "Os outros locais chegam a estes alvos, por isso veja o uplink deste local.",
     filterThem: "Mostrar só estes", quiet: s => `${s} deixou de reportar`, back: s => `${s} voltou a reportar`,
-    cMedian: "Mediana", cJitter: "Jitter", cLoss: "Perda", cTarget: "Alvo", cGroup: "Grupo", cStrip: "Histórico", cRoutes: "Rotas", cSeen: "Visto de", cAge: "Última ronda",
+    cMedian: "Mediana", cJitter: "Jitter", cLoss: "Perda", cTarget: "Alvo", cGroup: "Grupo", cStrip: "Histórico", cRoutes: "Rotas", cSeen: "Visto de",
     above: d => `+${d} acima do normal`, noTargetsT: "Ainda sem alvos", noTargetsB: "Adicione alvos ao <code>targets.ini</code> (ou aponte SMOKEPING_CONFIG para a config do SmokePing).",
     noMatchT: "Nenhum alvo corresponde", loadMore: n => `Mostrar mais ${n}`, cellAt: (a, b) => `${a} – ${b}`,
-    groupCell: "alvos", membersBad: n => `${pl(n, "alvo", "alvos")} não OK`, picked: n => `${pl(n, "alvo escolhido", "alvos escolhidos")}`,
+    membersBad: n => `${pl(n, "alvo", "alvos")} não OK`, picked: n => `${pl(n, "alvo escolhido", "alvos escolhidos")}`,
     rangeAria: "Intervalo de tempo", compare: "Comparar locais",
     chartTitle: "Latência, perda e rota", rawTitle: "Dados em tabela", loading: "A carregar…",
     base: b => `normal ${b}`, noBase: "sem base ainda", jitterSub: "média |Δ| entre respostas", lossSub: n => `última ronda · ${n} pings`,
@@ -581,6 +581,7 @@ const I18N = {
     smoke: n => `Dispersão dos ${n} pings`, lossLt: c => `Perda < ${c}`, routesL: "Rotas", lossAxis: "perda", routeAxis: "rota",
     waiting: "Ainda sem rondas. A primeira chega em 5 min.", noData: "Sem dados", minMax: "Mín – máx", clickTrace: "Clique para ver o traceroute",
     same: "= igual", changed: "mudou", added: "+ novo", removed: "− saiu", unknown: "? sem resposta", sameHop: "mesmo salto",
+    rateLimit: "limitação de ICMP", traceroute: "Traceroute · mtr", viewAria: "Vista", searchAria: "Pesquisar", httpErr: n => `Erro ${n} do servidor`,
     rlTip: "Este router deixa cair algumas respostas suas e os saltos a seguir não perdem nada, por isso está a limitar ICMP. O tráfego que passa por ele não se perde.",
     realTip: "A perda começa neste salto e continua até ao destino, por isso a avaria está aqui ou na ligação para aqui.",
     silentTip: "Não respondeu a ICMP (normal em muitos routers)", realStarts: "a perda começa aqui",
@@ -589,7 +590,7 @@ const I18N = {
     stuck: (h, ip) => `O traceroute pára depois do salto ${h} (${ip}) e não chega ao destino.`,
     noPrev: "Sem traceroute anterior.", sameHops: "Mesmos saltos", dest: "destino", now: "Agora", before: "Antes", goLatest: "ir para o mais recente", latest: "mais recente",
     fallback: "Este alvo nunca mudou de rota, por isso a comparação é com a ronda anterior.",
-    cAvg: "Média", cSd: "Desvio", cDelta: "Δ média", cHop: "Salto", cTime: "Hora", cMin: "Mín", cMax: "Máx",
+    cAvg: "Média", cSd: "Desvio", cDelta: "Δ média", cTime: "Hora", cMin: "Mín", cMax: "Máx",
     foot: "Perda num salto que os seguintes não têm é rate-limit de ICMP. A perda real começa num salto e continua até ao destino.",
     hopsTitle: "Latência por salto", hopsNow: "agora", hopsBefore: "antes", events: "Eventos", noTargetEvents: "Sem mudanças de estado ou de rota neste intervalo.",
     hopsChanged: n => pl(n, "salto mudou", "saltos mudaram"), nNew: n => pl(n, "novo", "novos"), nGone: n => pl(n, "saiu", "saíram"), nSilent: n => `${n} sem resposta`, asChanged: "caminho de AS mudou",
@@ -605,7 +606,7 @@ const I18N = {
     uSlow: "Sem versão nova ao fim de 5 minutos: veja o log do atualizador.", uFail: e => `A atualização não foi pedida: ${e}`,
     uClose: "Fechar", sVer: "Versão", sOld: v => `Não está na versão do servidor (v${v}): atualize este local`, sNoVer: "anterior à 0.15",
     noReply: "Sem resposta", releaseNotes: "O que mudou nesta versão",
-    sitesNav: "Locais", sSite: "Local", sKind: "Tipo", sIp: "Endereço público", sNet: "Rede", sCountry: "País", sPlace: "Sítio",
+    sitesNav: "Locais", sSite: "Local", sIp: "Endereço público", sNet: "Rede", sCountry: "País", sPlace: "Sítio",
     sCount: n => pl(n, "local", "locais"), sLast: "Última ronda", sTargets: "Alvos", sNote: "Nota", sProvider: "Operador",
     sLocal: "este servidor", sPush: "agente, envia", sPull: "agente, recolhido",
     sLede: "Cada local descobre o seu endereço público uma vez por hora (uma pergunta DNS aos servidores de nomes da Google); a rede e o país de onde é anunciado vêm da Team Cymru. Escreva um sítio, um país ou um operador onde o que foi encontrado estiver errado.",
@@ -633,8 +634,8 @@ const I18N = {
     tMoveIni: "Guardar copia a lista para targets.json; alterações ao targets.ini deixam de ser lidas.",
     tMoveSmokeping: "Guardar copia os alvos do SmokePing para targets.json; alterações aos Targets do SmokePing deixam de ser lidas.",
     tFirst: "Adicione o primeiro com “Adicionar alvo”.", tOpen: "Adicione-os na página Alvos.",
-    fClear: (n, s) => s ? `Todos os ${n} alvos respondem normalmente a partir de ${s}.` : `Todos os ${n} alvos respondem normalmente.`,
-    fBad: (b, n) => `<b>${b} de ${n} alvos precisam de atenção.</b>`,
+    fClear: (n, s) => n === 1 ? (s ? `O alvo responde normalmente a partir de ${s}.` : "O alvo responde normalmente.") : s ? `Todos os ${n} alvos respondem normalmente a partir de ${s}.` : `Todos os ${n} alvos respondem normalmente.`,
+    fBad: (b, n) => `<b>${b} de ${n} alvos ${b === 1 ? "precisa" : "precisam"} de atenção.</b>`,
     fCluster: (n, w, loss) => loss ? `${n} deles perdem pacotes em ${w}.` : `${n} deles deixam de responder depois de ${w}.`,
     fLocal: s => `A maioria só se vê a partir de ${s}, por isso veja o uplink desse local.`,
     fStale: d => `Não chega nenhuma ronda há ${d}.`,
@@ -643,19 +644,19 @@ const I18N = {
     dSlow: (d, b) => `${d} ms mais lento do que o normal, ${b}.`, dMoved: (l, when) => `Na rota ${l} desde ${when}.`,
     dOk: (m, b) => b ? `Responde normalmente, ${m}; o normal é ${b}.` : `Responde normalmente, ${m}.`, dStale: d => `Sem dados há ${d}.`,
     hopW: (n, ip, as) => `salto ${n} (${ip}${as ? ", " + as : ""})`,
-    okOf: n => `de ${n}`, medianOf: m => `mediana ${m}`, worstAt: (n, p) => `${n} com ${p}`, refresh: "Atualizar agora",
+    okOf: n => `de ${n}`, medianOf: m => `mediana ${m}`, refresh: "Atualizar agora",
     searchChip: q => `Pesquisa “${q}”`, pickedChip: n => pl(n, "alvo escolhido", "alvos escolhidos"), remove: "Remover",
     offlineAt: a => `Sem ligação ao smoketrace. Os valores abaixo são de ${a}.`,
-    rmapNow: "agora", rmapBefore: "antes",
   },
 };
 const t = (k, ...a) => { const v = I18N[LANG][k] ?? I18N.en[k] ?? k; return typeof v === "function" ? v(...a) : v; };
 
 // ---------- formatting ----------
 const NB = " ";
-const ms = v => v == null ? "—" : v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : String(Math.round(v));
+const dec = s => LANG === "pt" ? s.replace(".", ",") : s;      // the decimal sign: the only place that picks it
+const ms = v => v == null ? "—" : dec(v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : String(Math.round(v)));
 const msU = v => v == null ? "—" : ms(v) + NB + "ms";
-const pct = v => v == null ? "—" : (v > 0 && v < 1 ? v.toFixed(1) : Math.round(v)) + NB + "%";
+const pct = v => v == null ? "—" : dec(v > 0 && v < 1 ? v.toFixed(1) : String(Math.round(v))) + NB + "%";
 const fT = new Intl.DateTimeFormat(LOC, { hour: "2-digit", minute: "2-digit" });
 const fD = new Intl.DateTimeFormat(LOC, { day: "2-digit", month: "2-digit" });
 const fDay = new Intl.DateTimeFormat(LOC, { weekday: "long", day: "numeric", month: "long" });
@@ -719,7 +720,7 @@ const qsrc = id => { const s = srcFor(id); return s ? `&src=${encodeURIComponent
 async function api(path) {
   const r = await fetch(path, { cache: "no-store" });
   if (r.status === 401) { location.href = "/login"; throw new Error("sign in"); }
-  if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(t("httpErr", r.status)); e.status = r.status; throw e; }
   return r.json();
 }
 function setOffline(on) {
@@ -777,7 +778,7 @@ function renderUpd() {
 function updDialog() {
   const d = $("#udlg"), v = S.b.latest;
   const cmd = c => `<div class="cmd"><code>${esc(c)}</code><button class="btn" type="button" data-copy="${esc(c)}">${t("uCopy")}</button></div>`;
-  d.innerHTML = `<div class="tform"><h2>${t("uTitle", esc(v))}</h2>
+  d.innerHTML = `<div class="tform"><h2 id="udlgT">${t("uTitle", esc(v))}</h2>
     <p class="hint">${t("uLede", esc(v), esc(S.b.version))}</p>${cmd("docker compose pull && docker compose up -d")}
     <p class="hint">${t("uAgents")}</p>${cmd("docker compose -f docker-compose.agent.yml pull && docker compose -f docker-compose.agent.yml up -d")}
     ${S.b.can_update ? "" : `<p class="hint">${t("uHook")}</p>`}
@@ -955,7 +956,7 @@ async function postJSON(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (r.status === 401) { location.href = "/login"; throw new Error("sign in"); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || `HTTP ${r.status}`); e.field = j.field; throw e; }
+  if (!r.ok) { const e = new Error(j.error || t("httpErr", r.status)); e.field = j.field; throw e; }
   return j;
 }
 function renderTargets() {
@@ -998,7 +999,7 @@ function targetForm(d) {
   const fld = (name, label, val, attrs = "", help = "", wide = false) => `<label class="fld ${wide ? "wide" : ""}"><span>${label}</span>
     <input name="${name}" value="${esc(val ?? "")}" ${attrs}>${help ? `<small>${help}</small>` : ""}<small class="ferr" data-for="${name}"></small></label>`;
   return `<form class="tform" id="tform" novalidate>
-    <h2>${isNew ? t("tAddTitle") : t("tEditTitle", esc(x.name))}</h2>
+    <h2 id="tdlgT">${isNew ? t("tAddTitle") : t("tEditTitle", esc(x.name))}</h2>
     <div class="fgrid">
       ${fld("group", t("cGroup"), x.group, 'list="tgroups" required autocomplete="off"', t("tGroupHelp"))}
       ${fld("name", t("tName"), x.name, "required autocomplete=\"off\"")}
@@ -1175,7 +1176,8 @@ function renderDash() {
       <section class="kpis">${'<div class="kpi"><div class="cap"><span class="sk"></span></div><div class="v"><span class="sk" style="height:28px;width:3ch"></span></div><div class="s"><span class="sk w2"></span></div></div>'.repeat(6)}</section>`;
     return;
   }
-  if (!S.b.targets.length) { v.dataset.page = "empty"; v.innerHTML = head(t("overview")) + empty(t("noTargetsT"), `${t("noTargetsB")} <a href="#/targets">${t("tOpen")}</a>`); return; }
+  if (!S.b.targets.length) { v.dataset.page = "empty";
+    v.innerHTML = head(t("overview")) + empty(t("noTargetsT"), S.b.editable ? `<button class="btn" data-act="tadd">${t("tAdd")}</button>` : `${t("noTargetsB")} <a href="#/targets">${t("tOpen")}</a>`); return; }
   const keepTop = $("#hmScroll")?.scrollTop || 0, keepTw = $("#tw")?.scrollTop || 0;   // a refresh keeps the place
   const fz = document.activeElement, keepFocus = $("#view")?.contains(fz) ? (fz.id ? `#${fz.id}`
     : fz.matches("a.nm") && fz.closest("[data-open]") ? `[data-open="${CSS.escape(fz.closest("[data-open]").dataset.open)}"] a.nm` : "") : "";
@@ -1246,7 +1248,7 @@ function targetsHead(sc, list) {
   const sorts = [["sev", "sSev"], ["name", "sName"], ["lat", "sLat"], ["loss", "sLoss"], ["jit", "sJit"], ["base", "sBase"], ["rc", "sRc"]];
   const filtered = S.f.st.size || S.f.p.size || S.f.rc || S.f.q || S.f.ids.size;
   return `<div class="ph"><h2>${t("targetsH")}</h2><span class="count">${t("shown", list.length, sc.length)}</span><span class="grow"></span>
-      <span class="seg" role="group">${[["heat", "vHeat"], ["table", "vTable"], ["cards", "vCards"]].map(([k, l]) => `<button data-view="${k}" aria-pressed="${S.view === k}">${t(l)}</button>`).join("")}</span>
+      <span class="seg" role="group" aria-label="${t("viewAria")}">${[["heat", "vHeat"], ["table", "vTable"], ["cards", "vCards"]].map(([k, l]) => `<button data-view="${k}" aria-pressed="${S.view === k}">${t(l)}</button>`).join("")}</span>
       <span class="seg" role="group" aria-label="${t("rangeAria")}">${BRANGES.map(([s, l]) => `<button data-brange="${s}" aria-pressed="${S.range === s}">${l}</button>`).join("")}</span></div>
     <div class="fbar">${st}${pr}<span class="grow"></span>
       ${filtered ? `<button class="link" data-act="clear">${t("clear")}</button>` : ""}
@@ -1259,7 +1261,7 @@ function mainView(list) {
   if (S.view === "cards") return cardsHtml(list);
   const modes = [["status", "mStatus"], ["latency", "mLat"], ["loss", "mLoss"]];
   return `<div class="hmbar"><span>${t("colourBy")}</span>
-      <span class="seg" role="group">${modes.map(([k, l]) => `<button data-mode="${k}" aria-pressed="${S.mode === k}">${t(l)}</button>`).join("")}</span>
+      <span class="seg" role="group" aria-label="${t("colourBy")}">${modes.map(([k, l]) => `<button data-mode="${k}" aria-pressed="${S.mode === k}">${t(l)}</button>`).join("")}</span>
       <span class="grow"></span>${heatLegend()}</div>
     <div class="hm-scroll" id="hmScroll"><canvas id="hm" aria-label="${t("heatTitle")}"></canvas><div id="hmSpacer"></div></div>`;
 }
@@ -1419,7 +1421,7 @@ function heatTip(e, hit) {
   let html;
   if (r.g != null) {
     const bad = i == null ? r.items.filter(x => x.status !== "ok") : r.items.filter(x => x.sev[i] !== "." && x.sev[i] > "0");
-    html = `<b>${esc(r.g)}</b> <span class="muted">${r.items.length} ${t("groupCell")}</span>${when}
+    html = `<b>${esc(r.g)}</b> <span class="muted">${t("nTargets", r.items.length)}</span>${when}
       <dl><dt>${t("membersBad", bad.length)}</dt><dd>${bad.slice(0, 5).map(x => esc(x.name)).join("<br>") || "—"}${bad.length > 5 ? "<br>…" : ""}</dd></dl>`;
   } else {
     const x = r.x;
@@ -1611,7 +1613,7 @@ function timelineHtml(sc) {
       : `<div class="ev"><span class="tm">${at(e.ts, fT)}</span>${txt}</div>`;
   }
   return `<div class="ph"><h2>${t("timeline")}</h2><span class="grow"></span>
-      <span class="seg" role="group">${[["all", "tAll"], ["status", "tStatus"], ["route", "tRoutes"]].map(([k, l]) => `<button data-tl="${k}" aria-pressed="${S.tl === k}">${t(l)}</button>`).join("")}</span></div>
+      <span class="seg" role="group" aria-label="${t("timeline")}">${[["all", "tAll"], ["status", "tStatus"], ["route", "tRoutes"]].map(([k, l]) => `<button data-tl="${k}" aria-pressed="${S.tl === k}">${t(l)}</button>`).join("")}</span></div>
     <div class="tl">${body || `<div class="empty" style="padding:20px 0;text-align:left">${t("noEvents")}</div>`}</div>`;
 }
 
@@ -1736,7 +1738,7 @@ function niceTicks(max) {
   for (let v = 0; v < max + step * .999; v += step) out.push(+v.toFixed(6));
   return out;
 }
-const fmtTick = v => v >= 10 ? String(Math.round(v)) : String(+v.toFixed(2));
+const fmtTick = v => dec(v >= 10 ? String(Math.round(v)) : String(+v.toFixed(2)));
 function segAt(ts) {
   const segs = S.det?.segments || [];
   for (let i = segs.length - 1; i >= 0; i--) if (segs[i].from <= ts) return segs[i];
@@ -1871,26 +1873,26 @@ function selectPoint(i) {
 // ---------- traceroute ----------
 const more_ptr = ip => (S.traces || []).map(x => x.tr?.ptr_names?.[ip]).find(Boolean);     // another site's trace
 const hopIp = h => h.ptr ? `${h.ptr} (${h.ip})` : h.ip;
-function ipCell(h, after = "") {
+function ipCell(h, after = "", tr = S.trace) {
   if (!h) return '<span class="dim">—</span>';
   if (!h.ip) return `<span class="ipc dim" title="${t("silentTip")}">???</span>`;
-  const name = h.asn ? (S.trace?.asn_names || {})[h.asn] : null;
+  const name = h.asn ? (tr?.asn_names || {})[h.asn] : null;
   const as = h.asn ? `<span class="asn" title="${esc(name || h.asn)}">${esc(h.asn)}${name ? " · " + esc(asName(name)) : ""}</span>` : "";
-  const host = S.trace?.ptr_names?.[h.ip] || more_ptr(h.ip);     // under the address, never instead: a name can claim anything
+  const host = tr?.ptr_names?.[h.ip] || more_ptr(h.ip);     // under the address, never instead: a name can claim anything
   return `<span class="ipc">${esc(h.ip)}</span>${after}${host ? `<span class="asn" title="${esc(host)}">${esc(host)}</span>` : ""}${as}`;
 }
 function lossCell(h, origin) {
   if (!h || !h.ip) return '<span class="dim">—</span>';
   if (h.loss <= 0) return `<span class="dim">0${NB}%</span>`;
   const real = origin != null && h.ttl >= origin;
-  const tag = real ? (h.ttl === origin ? `<span class="tag tag-real" title="${t("realTip")}">${icon("down")}<span class="tl">${t("realStarts")}</span></span>` : "") : `<span class="tag" title="${t("rlTip")}">rate-limit</span>`;
+  const tag = real ? (h.ttl === origin ? `<span class="tag tag-real" title="${t("realTip")}">${icon("down")}<span class="tl">${t("realStarts")}</span></span>` : "") : `<span class="tag" title="${t("rlTip")}">${t("rateLimit")}</span>`;
   return `<span class="${real ? "dl" : ""}">${pct(h.loss)}</span>${tag}`;
 }
 function renderTrace() {
   const el = $("#trace");
   if (!el) return;
   const tr = S.trace, more = tr && !tr.error ? S.traces || [] : [];
-  const head = `<div class="ph"><h2>Traceroute · mtr</h2><span class="grow"></span>
+  const head = `<div class="ph"><h2>${t("traceroute")}</h2><span class="grow"></span>
     <span class="seg" role="group" aria-label="${t("compareAria")}"><button data-vs="route" aria-pressed="${S.vs === "route"}">${t("vsRoute")}</button><button data-vs="round" aria-pressed="${S.vs === "round"}">${t("vsRound")}</button></span></div>`;
   if (!tr) { el.innerHTML = head + `<div class="empty">${t("loading")}</div>`; return; }
   if (tr.error) { el.innerHTML = head + empty(t("traceErr"), `<button class="btn" data-act="retrace">${t("tryAgain")}</button>`); return; }
@@ -1926,8 +1928,8 @@ function traceBlock(tr, main) {
   const body = rows.map(r => {
     const c = r.cur, p = r.prev, dv = c?.avg != null && p?.avg != null ? c.avg - p.avg : null;
     return `<tr class="r-${r.state || "none"}" title="${r.state ? esc(t(r.state === "same" ? "sameHop" : r.state)) : ""}"><td class="num mono">${r.ttl}</td><td class="rm">${lines[rows.indexOf(r)]}</td>
-      ${differs ? `<td class="hide-s">${ipCell(p)}</td>` : ""}
-      <td>${ipCell(c)}</td><td class="num">${lossCell(c, cur.origin)}</td>
+      ${differs ? `<td class="hide-s">${ipCell(p, "", tr)}</td>` : ""}
+      <td>${ipCell(c, "", tr)}</td><td class="num">${lossCell(c, cur.origin)}</td>
       <td class="num mono" ${c?.sd != null ? `title="${t("cSd")} ${msU(c.sd)}"` : ""}>${c?.avg != null ? `<span class="barw"><span class="bar" style="width:${Math.max(2, c.avg / maxAvg * 100)}%"></span></span>${msU(c.avg)}` : '<span class="dim">—</span>'}</td>
       ${prev ? `<td class="num mono hide-s${dv != null && Math.abs(dv) >= 10 ? " dl" : ""}">${dv == null ? "—" : `${dv >= 0 ? "+" : "−"}${ms(Math.abs(dv))}`}</td>` : ""}</tr>`;
   }).join("");
@@ -2155,6 +2157,8 @@ function themeBtn() {
   $("#themeBtn").title = dark ? t("themeLight") : t("themeDark");
 }
 $("#q").placeholder = t("search");
+$("#q").setAttribute("aria-label", t("searchAria"));
+$("#tree").setAttribute("aria-label", t("groups"));
 $("#banner span").textContent = t("offline");
 $("#banner button").textContent = t("retry");
 $("#lang").textContent = t("langBtn");
