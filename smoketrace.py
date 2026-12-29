@@ -1370,7 +1370,7 @@ def agent_targets(got):
 
 # ---------- storage ----------
 
-TABLES = ("ping", "trace", "path", "asn", "rounds", "site", "meta", "ptr")
+TABLES = ("ping", "trace", "path", "asn", "rounds", "site", "meta", "ptr", "alert_state")
 MARIADB_IDLE = {}           # url -> connections kept for the next db_open (they cost a TCP handshake and a login)
 MARIADB_LOCK = threading.Lock()
 MARIADB_KEEP = 8            # idle connections kept per database at most
@@ -1483,6 +1483,8 @@ def reset_db(path):
 def copy_db(src, dst):
     """One-off: every row of another smoketrace database (SQLite or MariaDB) into this one; rows already here win."""
     for t in TABLES:
+        if t == "alert_state":        # what the alerts already said: a new install starts from there, not from this copy
+            continue
         n, after = 0, None
         while True:                   # a primary key's worth at a time: a month of traces does not fit in memory
             with db_open(src) as s:
@@ -1515,6 +1517,8 @@ MARIADB_SCHEMA = (   # the SQLite tables below, with lengths: NAME_RE, ID_RE and
     " prefix VARCHAR(64), cc VARCHAR(8), place VARCHAR(255), country VARCHAR(8), provider VARCHAR(255), note TEXT)",
     "CREATE TABLE IF NOT EXISTS meta (k VARCHAR(64) NOT NULL PRIMARY KEY, v TEXT)",
     "CREATE TABLE IF NOT EXISTS ptr (ip VARCHAR(45) NOT NULL PRIMARY KEY, name VARCHAR(255), ts BIGINT)",
+    "CREATE TABLE IF NOT EXISTS alert_state (source VARCHAR(32) NOT NULL, target VARCHAR(200) NOT NULL,"
+    " status VARCHAR(16), at BIGINT, hops MEDIUMTEXT, PRIMARY KEY (source, target))",
 )
 
 
@@ -1550,6 +1554,9 @@ def init_db(path, source):
         db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID")
         # each hop address's reverse DNS name ('' : it has none), filled in by ptr_namer
         db.execute("CREATE TABLE IF NOT EXISTS ptr (ip TEXT PRIMARY KEY, name TEXT, ts INTEGER) WITHOUT ROWID")
+        # what each alert last said about a target ('' : the agent itself): survives a restart, so it is not repeated
+        db.execute("CREATE TABLE IF NOT EXISTS alert_state (source TEXT, target TEXT, status TEXT, at INTEGER, hops TEXT,"
+                   " PRIMARY KEY (source, target)) WITHOUT ROWID")
         if old and "source" not in old:
             db.execute("INSERT INTO ping SELECT ?, * FROM ping_v1", (source,))
             db.execute("INSERT INTO trace (source, target, ts, hops) SELECT ?, * FROM trace_v1", (source,))

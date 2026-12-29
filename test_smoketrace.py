@@ -2064,6 +2064,18 @@ def test_alerts():
                 s.server_close()
 
 
+def test_alert_state_is_a_table_and_copies_skip_it():
+    with tempfile.TemporaryDirectory() as d:
+        a, b = Path(d, "a.db"), new_db(d, "b.db")
+        st.init_db(a, "local")
+        st.init_db(b, "local")
+        with st.db_open(a) as db:
+            db.execute("INSERT INTO alert_state VALUES ('local', 't', 'crit', 1, '[]')")
+        st.copy_db(a, b)
+        with st.db_open(b) as db:
+            assert db.execute("SELECT COUNT(*) FROM alert_state").fetchone()[0] == 0
+
+
 # ---------- the dashboard ----------
 
 def test_board_minis_compare_and_gzip():
