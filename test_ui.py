@@ -674,10 +674,21 @@ def answered(change):
 
 
 EXPORT_LANG = "localStorage.setItem('lang','en');localStorage.setItem('theme','dark');localStorage.setItem('src','all');localStorage.setItem('view','heat')"
-SPY = """window.__drawn = []; const ft = CanvasRenderingContext2D.prototype.fillText;
-CanvasRenderingContext2D.prototype.fillText = function (s, ...a) { __drawn.push(String(s)); return ft.call(this, s, ...a); };
+SPY = """window.__drawn = []; window.__boxes = []; const ft = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function (s, x, y, ...a) {
+  const str = String(s), w = this.measureText(str).width, M = this.getTransform();
+  const X = (M.a * x + M.c * y + M.e) / 2, Y = (M.b * x + M.d * y + M.f) / 2;   // the card is drawn at 2x: CSS px
+  const px = parseFloat(this.font.match(/(\\d+(\\.\\d+)?)px/)[1]);
+  __drawn.push(str);
+  const l = this.textAlign === "right" ? X - w : this.textAlign === "center" ? X - w / 2 : X;
+  __boxes.push([str, l, Y - px * .8, l + w, Y + px * .25]);
+  return ft.call(this, s, x, y, ...a); };
 window.__printed = 0; window.print = () => { __printed++; };
 null;"""
+OUT = os.environ.get("EXPORT_OUT")          # pictures and PDFs are kept here when this is set
+def keep(name, data):
+    if OUT:
+        open(os.path.join(OUT, name), "wb").write(data)
 EXPORT_PAGE = "/#/t/internet-cloudflare-dns"
 
 
@@ -685,6 +696,27 @@ def open_export(page):
     page.evaluate(SPY)
     page.click("#xbtn")
     page.wait_for_function("$('#xdlg').open && $('#xmd').value.length > 0")
+
+
+def export_page(b, lang="en", theme="dark"):
+    ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True, accept_downloads=True)
+    pg = ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+    pg.add_init_script(SLOW + f"if (!sessionStorage.getItem('xb')) {{ sessionStorage.setItem('xb', '1'); localStorage.setItem('lang','{lang}'); localStorage.setItem('theme','{theme}'); localStorage.setItem('src','all'); }}")
+    pg.route("**/api/trace*", answered(export_trace))
+    pg.route("**/api/board*", answered(export_board))
+    pg.goto(URL + EXPORT_PAGE)
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#xbtn')")
+    pg.wait_for_timeout(300)
+    pg.evaluate(SPY)
+    return ctx, pg, errs
+
+
+def open_fresh(pg):
+    pg.click("#xbtn")
+    pg.wait_for_function("$('#xdlg').open && $('#xmd').value.length > 0")
 
 
 def download(page, selector):
@@ -720,6 +752,10 @@ with sync_playwright() as p:
     report = pg.evaluate("document.querySelector('#report').innerHTML")
     drawn = " ".join(pg.evaluate("__drawn"))
     check("export: window.print() is called with the report built", pg.evaluate("__printed") == 1 and "private hop" in report)
+    check("export: the report is titled 'Latency and loss report: <target>'",
+          pg.evaluate("document.querySelector('#report h1').textContent") == "Latency and loss report: Cloudflare DNS" and md.startswith("# Latency and loss report: "), md[:60])
+    check("export: the note says what is left out, reverse names and the site's place and note included",
+          "Private addresses with their names, and each site's public address, place and note, are left out" in pg.text_content("#xnote"))
     names = " ".join([csv_name, json_name, png_name, md_name])
     for where, text in (("Markdown", md), ("CSV", csv.decode("utf-8")), ("JSON", js.decode("utf-8")), ("print report", report),
                         ("file names", names), ("text drawn on the card", drawn)):
@@ -760,6 +796,12 @@ with sync_playwright() as p:
     r = pg.evaluate("[$('#xdlg').open, S.id, document.activeElement && document.activeElement.id]")
     check("export: Escape closes the dialog, stays on the target, focus on Export", r == [False, "internet-cloudflare-dns", "xbtn"], r)
 
+    open_export(pg)
+    pg.mouse.click(4, 4)                          # outside the dialog's box: the backdrop
+    pg.wait_for_timeout(150)
+    r = pg.evaluate("[$('#xdlg').open, S.id, document.activeElement && document.activeElement.id]")
+    check("export: a click on the backdrop closes the dialog, stays on the target, focus on Export", r == [False, "internet-cloudflare-dns", "xbtn"], r)
+
     # leaving the target closes it too
     open_export(pg)
     pg.evaluate("location.hash = '#/'")
@@ -798,6 +840,7 @@ with sync_playwright() as p:
     pg.wait_for_function("$('#xmd').value.length > 0")
     check("Portuguese: the dialog and the Markdown are in Portuguese",
           pg.text_content("#xdlgT").startswith("Exportar:") and "Período" in pg.input_value("#xmd") and "Remover endereços" in pg.text_content("#xdlg"))
+    check("Portuguese: the report is 'Relatório de latência e perdas'", pg.input_value("#xmd").startswith("# Relatório de latência e perdas: "))
     pg.keyboard.press("Escape")
     ctx.close()
 
@@ -814,6 +857,121 @@ with sync_playwright() as p:
     r = pg.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth, Math.round($('#xdlg').getBoundingClientRect().right)]")
     check("phone 390 px: the export fits, no sideways scroll", r[0] <= r[1] and r[2] <= 390, r)
     phone.close()
+
+    # the names: every form an ISP writes an address in, and public addresses that must stay
+    ctx2, pg2, errs2 = export_page(b)
+    leak = pg2.evaluate("""[xLeaks('77.100.51.198.in-addr.arpa', ['198.51.100.77']), xLeaks('077_100_051_198.isp.example', ['198.51.100.77']),
+      xLeaks('001-002-003-004.x', ['1.2.3.4']), xLeaks('4.3.2.1.x', ['1.2.3.4']), xLeaks('1.0.0.10.isp.example', []), xLeaks('10.0.0.1.isp', []),
+      xLeaks('50.113.0.203.in-addr.arpa', ['198.51.100.77']), xLeaks('edge.isp.example', ['198.51.100.77']), xLeaks('203.0.113.50.x', []),
+      xLeaks('198-51-100-44.isp.example', ['198.51.100.77'])]""")
+    check("names: reversed, padded, underscored and dashed addresses are caught; public ones are not",
+          leak == [True, True, True, True, True, True, False, False, False, False], leak)
+
+    # the loss still going on: the figure is for that stretch, the period's average under it
+    pg2.evaluate("S.det.points.slice(-8).forEach(p => { p[2] = 35; })")
+    open_fresh(pg2)
+    r = pg2.evaluate("[XS.M.target.loss_since && XS.M.target.loss_since.loss_pct, XS.M.target.period_loss_pct, figures(XS.M)[1][1], figures(XS.M)[1][2]]")
+    check("loss going on: the loss figure is for the stretch since it began, the period's average under it",
+          r[0] is not None and abs(r[0] - 35) < .01 and r[1] < 35 and "35" in r[2] and " over " in r[3], r)
+    pg2.keyboard.press("Escape")
+
+    # nothing measured, and a route that stops short: each said only when it was measured
+    ctx3, pg3, errs3 = export_page(b)
+    pg3.evaluate("S.det.points.forEach(p => { p[2] = null; })")
+    open_fresh(pg3)
+    f = pg3.evaluate("findings(XS.M)")
+    check("no loss measured: the findings say so, and do not say there is no loss",
+          any("No loss was measured" in x for x in f) and not any(x == "No loss in this period." for x in f), f)
+    ctx3.close()
+    ctx4, pg4, errs4 = export_page(b)
+    pg4.evaluate("S.trace.cur.hops[S.trace.cur.hops.length - 1].ip = S.det.target.host")
+    open_fresh(pg4)
+    f = pg4.evaluate("findings(XS.M)")
+    check("the route ends at the target: the findings say it reaches the target",
+          any("reaches the target" in x for x in f), f)
+    ctx4.close()
+
+    # the card at its worst: six sites with long names, long AS and reverse names, all the findings, both languages
+    WORST = """(v => {
+      const d = S.det, cur = S.trace.cur, tr = S.trace, n = cur.hops.length;
+      d.points.slice(-8).forEach(p => { p[2] = 35; });
+      tr.asn_names = { 64512: "An unusually long autonomous system organisation name, for the layout check" };
+      cur.hops.forEach(h => { if (h.ip) { h.asn = 64512; h.ptr = "a-very-long-reverse-name-for-the-layout-check.backbone-north-region.isp-example.net"; } h.loss = 0; });
+      if (v === "origin") {
+        cur.hops[0].loss = 3;
+        const k = Math.max(2, n - 3);
+        for (let i = k; i < n; i++) cur.hops[i].loss = 40;
+        cur.origin = cur.hops[k].ttl;
+      } else {
+        cur.hops[1].loss = 25; cur.origin = null;
+      }
+      const names = ["A long site name for the layout check, number one", "Second long site name, with extra words", "Third site",
+        "Fourth site", "Fifth site", "Sixth long site name for the layout check"];
+      const stat = ["down", "crit", "warn", "ok", "ok", "stale"];
+      S.b.sources = names.map(nm => ({ name: nm, ip: null, place: null, note: null, network: null, asn: null, cc: "PT" }));
+      byId().get(S.id).by_source = Object.fromEntries(names.map((nm, i) => [nm, stat[i]]));
+      return names.length;
+    })"""
+    LAYOUT = """(() => {
+      const B = __boxes.filter(b => b[4] > 400), hit = [];
+      for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
+        const a = B[i], c = B[j];
+        if (a[1] < c[3] - 1 && c[1] < a[3] - 1 && a[2] < c[4] - 1 && c[2] < a[4] - 1) hit.push([a[0], c[0]]);
+      }
+      return { hit: hit.slice(0, 6), out: __boxes.filter(b => b[1] < 0 || b[3] > 1200 || b[2] < 0 || b[4] > 675).map(b => b[0]), n: __boxes.length };
+    })()"""
+    NAMES = ["A long", "Second long", "Third", "Fourth", "Fifth", "Sixth long"]
+    for variant, lang, priv in (("origin", "en", False), ("origin", "pt", False), ("limit", "en", True), ("limit", "pt", True)):
+        ctxw, pgw, errsw = export_page(b, lang=lang, theme="light" if lang == "pt" else "dark")
+        pgw.evaluate(WORST + '("' + variant + '")')
+        pgw.evaluate("__boxes = []; __drawn = []")
+        pgw.click("#xbtn")
+        pgw.wait_for_function("$('#xdlg').open && $('#xmd').value.length > 0")
+        if not priv:
+            pgw.evaluate("__boxes = []; __drawn = []")
+            pgw.uncheck("#xpriv")
+        tag = f"{variant}, {lang}, {'private removed' if priv else 'private shown'}"
+        lay = pgw.evaluate(LAYOUT)
+        check(f"card at its worst ({tag}): no text overlaps another and all is inside the card", not lay["hit"] and not lay["out"], lay)
+        drawn = pgw.evaluate("__drawn")
+        more = "and 2 more" if lang == "en" else "e mais 2"
+        check(f"card ({tag}): four sites listed, the rest counted", any(more in x for x in drawn), more)
+        if not priv:
+            got = [any(x.startswith(p) for x in drawn) for p in NAMES]
+            check(f"card ({tag}): worst status first, the two ok sites left out", got == [True, True, True, False, False, True], got)
+        if variant == "origin" and lang == "en":
+            keep("worst_card_en.png", download(pgw, "[data-x=png]")[1])
+            keep("worst_dialog_en.png", pgw.screenshot())
+            pgw.click("[data-x=print]")
+            keep("worst_report_en.pdf", pgw.pdf(format="A4", print_background=True))
+        if variant == "origin" and lang == "pt":
+            keep("worst_card_pt.png", download(pgw, "[data-x=png]")[1])
+            pgw.click("[data-x=print]")
+            keep("worst_report_pt.pdf", pgw.pdf(format="A4", print_background=True))
+        ctxw.close()
+
+    # the print chart: its text at the page's size, both strips labelled; the report from the healthy target, in both languages
+    ctxp, pgp, errsp = export_page(b)
+    open_fresh(pgp)
+    pgp.click("[data-x=print]")
+    pgp.set_viewport_size({"width": 695, "height": 900})   # the A4 text width in CSS px: 184 mm
+    pgp.emulate_media(media="print")
+    ratio = pgp.evaluate("""(() => {
+      const s = document.querySelector('#report svg'), tx = s.querySelector('text');
+      const k = s.getBoundingClientRect().width / s.viewBox.baseVal.width;
+      return [parseFloat(getComputedStyle(tx).fontSize) * k / parseFloat(getComputedStyle(document.querySelector('#report p')).fontSize),
+              s.innerHTML.includes('>loss<') && s.innerHTML.includes('>route<')];
+    })()""")
+    check("print chart: its text is at most the page's text size, and both strips are labelled", .6 <= ratio[0] <= 1 and ratio[1], ratio)
+    keep("print_healthy_en.pdf", pgp.pdf(format="A4", print_background=True))
+    pgp.emulate_media(media="screen")
+    keep("card_healthy_en.png", download(pgp, "[data-x=png]")[1])
+    ctxp.close()
+    ctxq, pgq, errsq = export_page(b, lang="pt", theme="light")
+    open_fresh(pgq)
+    pgq.click("[data-x=print]")
+    keep("print_healthy_pt.pdf", pgq.pdf(format="A4", print_background=True))
+    ctxq.close()
 
     check("export: no page errors or console errors", not errors, errors[-5:])
     b.close()
