@@ -2362,10 +2362,20 @@ for(const k in T)document.getElementById(k).textContent=T[k];const e=document.qu
 
 # ---------- HTTP ----------
 
-# The page is one file with its script and styles inline, so those stay allowed; everything else is this server
-# only: a script that got in could not load more code, nor send what it reads anywhere else.
-CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+# The page is one file with its inline scripts and styles. Scripts are allowed by hash, so a script injected into the
+# page is refused; styles keep 'unsafe-inline' because the page sets some with style="" attributes. Everything else is
+# this server only: nothing could load more code, nor send what it reads anywhere else.
+CSP = ("default-src 'self'; script-src %SCRIPTS%; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
+@functools.lru_cache(maxsize=8)
+def csp(page):
+    """The header for these exact bytes: the hash of each inline script. Browsers hash after newlines are made LF."""
+    page = page.replace(b"\r\n", b"\n")
+    hashes = [f"'sha256-{base64.b64encode(hashlib.sha256(s).digest()).decode()}'"
+              for s in re.findall(rb"<script>(.*?)</script>", page, re.S)]
+    return CSP.replace("%SCRIPTS%", " ".join(hashes) or "'none'")
 
 
 @functools.lru_cache(maxsize=8)
@@ -2642,6 +2652,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
 
     def send(self, code, body, ctype, cache=False):
+        policy = csp(body) if ctype.startswith("text/html") else None    # the bytes sent, before any compression
         zipped = len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "") and not ctype.startswith("font/")
         if zipped:
             body = gzipped(body)
@@ -2654,8 +2665,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        if ctype.startswith("text/html"):       # the page loads and talks to this server only; nothing may frame it
-            self.send_header("Content-Security-Policy", CSP)
+        if policy:                              # the page loads and talks to this server only; nothing may frame it
+            self.send_header("Content-Security-Policy", policy)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

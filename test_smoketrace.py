@@ -805,6 +805,23 @@ def test_outbound_reads_are_bounded():
         assert "too large" in str(e)
 
 
+def test_csp_allows_only_the_inline_scripts_sent():
+    """Each inline script of the page actually sent is hashed in script-src: no 'unsafe-inline' for scripts."""
+    import base64
+    import hashlib
+    import re as _re
+    for page in ((st.HERE / "index.html").read_bytes(), st.LOGIN_PAGE.replace("%ERROR%", "").encode()):
+        header = st.csp(page)
+        script_src = _re.search(r"script-src ([^;]*)", header)[1]
+        assert "'unsafe-inline'" not in script_src and "'self'" not in script_src, script_src
+        assert script_src.count("'sha256-") == page.count(b"<script>") >= 1, script_src
+        for body in _re.findall(rb"<script>(.*?)</script>", page.replace(b"\r\n", b"\n"), _re.S):
+            assert "'sha256-" + base64.b64encode(hashlib.sha256(body).digest()).decode() + "'" in script_src
+        assert st.csp(page.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")) == header          # CRLF files hash as browsers see them
+        assert st.csp(page.replace(b"<script>", b"<script>;", 1)) != header   # an edited script no longer matches
+    assert "style-src 'self' 'unsafe-inline'" in st.csp(b"<html></html>")
+
+
 def test_a_refused_round_does_not_hold_up_the_rest():
     """The agent drops a round the server refuses (400 "bad round") and sends the next; on 5xx, or a 400 that
     is not the server's (a proxy in front), it keeps them all."""
