@@ -2807,7 +2807,7 @@ def test_board_minis_compare_and_gzip():
         by = {x["id"]: x for x in b["targets"]}
         assert by["services-vps-frankfurt"]["status"] == "down" and "3" in by["services-vps-frankfurt"]["sev"][-4:]
         assert by["sites-braga-braga-01"]["status"] in ("warn", "crit")
-        braga = next(c for c in b["clusters"] if c["hop"]["ip"].startswith("100.70."))
+        braga = next(c for c in b["clusters"] if c["hop"]["ip"] == "203.0.113.70")
         assert len(braga["targets"]) == 9 and braga["hop"]["why"] == "loss"      # one hop behind nine problems
         assert b["local"] is None                                              # porto sees the VPS down too
         assert any(e["kind"] == "status" and e["target"] == "services-vps-frankfurt" and e["to"] == "down" for e in b["events"])

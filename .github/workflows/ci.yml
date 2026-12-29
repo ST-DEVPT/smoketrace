@@ -76,7 +76,7 @@ jobs:
           assert (tr["cur"]["label"], tr["prev"]["label"]) == ("A", "B")
           assert {r["state"] for r in tr["rows"]} >= {"same", "changed"}, tr["rows"]
           b = get("/api/board?range=86400")
-          assert any(len(c["targets"]) == 9 and c["hop"]["ip"] == "100.70.42.1" for c in b["clusters"]), b["clusters"]
+          assert any(len(c["targets"]) == 9 and c["hop"]["ip"] == "203.0.113.70" for c in b["clusters"]), b["clusters"]
           print("demo ok")
           EOF
       - name: The page's script parses
