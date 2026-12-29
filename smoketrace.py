@@ -1873,7 +1873,7 @@ PULL_LOCKS = {}
 
 
 def pull_agent(path, name, agent):
-    """Pull an agent's rounds, one pull at a time: a pull still running (a slow agent) is not piled on by the next round.
+    """Pull an agent's rounds, one pull at a time: a pull still running (a slow agent) is not piled on by the next.
     A database error is logged; the rounds it did not acknowledge are pulled again next time."""
     if not PULL_LOCKS.setdefault(name, threading.Lock()).acquire(blocking=False):
         return
@@ -1936,8 +1936,8 @@ def pull_rounds(path, name, agent):
         ids, batch, stored = {t["id"] for t in mine}, 0, True
         sent = sane_ts(got.get("sent"))              # the agent's clock when it answered: new agents only
         for r in rounds if isinstance(rounds, list) else []:
-            # every round the agent sent is acknowledged, the bad ones too (they would be refused again), but
-            # never one from the future: that one is kept out of the ack and kept unacknowledged
+            # a round the server refuses is acknowledged too: it would be refused again. The ack goes beyond now + STEP
+            # only once (below), so a round from the future is never kept waiting in the agent's backlog
             raw = sane_ts(r.get("ts")) if isinstance(r, dict) else None
             try:
                 ts, pings, traces, dropped = clean_round({**r, "sent": sent} if sent is not None else r, ids, now, name)
@@ -1955,13 +1955,12 @@ def pull_rounds(path, name, agent):
                     log(f"from {name}'s round {ts}, left out: {'; '.join(dropped[:5])}")
             if raw is not None:
                 batch = max(batch, raw)
-        # the ack is this answer's own rounds only; ahead of now + STEP it is sent once more, never kept
+        # the ack is this answer's own rounds only; one ahead of the cap is sent once more, never kept
         cap = (now if sent is None else sent) + STEP      # the ack is in the agent's own time
         ack = batch
         remember_ack(path, name, batch if batch <= cap else 0)
         if not stored or (len(rounds) < PULL_BATCH and batch <= cap):
             return
-
 
 
 # ---------- queries ----------

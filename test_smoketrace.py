@@ -1472,7 +1472,8 @@ def test_import_rrd_keeps_every_row_at_smokepings_step_and_leaves_no_gap_in_roun
         finally:
             st.STEP, st.shutil.which, st.subprocess.run = saved
         with st.db_open(db) as c:
-            pings = [r[0] for r in c.execute("SELECT ts FROM ping WHERE source='home' AND target='internet-cloudflare'")]
+            pings = [r[0] for r in c.execute(
+                "SELECT ts FROM ping WHERE source='home' AND target='internet-cloudflare'")]
             rounds = [r[0] for r in c.execute("SELECT ts FROM rounds WHERE source='home' ORDER BY ts")]
         assert sum(1 for t in pings if t >= now - 3 * 86400) >= 4000, len(pings)     # 60 s rows, none collapsed
         gaps = [b - a for a, b in zip(rounds, rounds[1:])]
