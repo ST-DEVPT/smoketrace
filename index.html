@@ -2722,6 +2722,9 @@ $("#udlg").addEventListener("click", e => { if (e.target.id === "udlg") $("#udlg
 document.addEventListener("keydown", e => {
   if ($("dialog[open]")) return;       // any open dialog has the keys: its own Escape closes it
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+  // an inline form (a target on the targets page, a site or the Add-site panel) is left with Escape, whatever has focus
+  if (e.key === "Escape" && $("#tform") && S.tpage === "targets") { closeEditor(); return; }
+  if (e.key === "Escape" && (SI.edit || SI.add) && S.tpage === "sites") { SI.edit = SI.add = null; renderSites(); return; }
   if (e.key === "/" && !typing) { e.preventDefault(); $("#q").focus(); }
   else if (e.key === "Escape" && typing) $("#q").blur();
   else if (e.key === "Escape" && S.id) toOverview();
