@@ -1315,6 +1315,27 @@ def test_an_older_agent_refused_for_its_time_is_told_how_far_its_clock_is():
             srv.server_close()
 
 
+def test_a_pulled_batch_checks_alerts_after_each_round():
+    """ALERT_ROUNDS counts rounds, so a pulled batch of three is checked three times, not once."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now = int(time.time()) // st.STEP * st.STEP
+        rounds = [{"ts": now - 900 + k * 300, "pings": {"t": [1.0]}, "traces": {}} for k in range(3)]
+        asks, checked = [], []
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks))
+        st.ALERTS.check = lambda path, name: checked.append(name)      # an instance attribute: removed below
+        try:
+            st.pull_agent(db, "office", {"token": TOKEN, "url": agent_url})
+            assert checked == ["office"] * 3, checked
+        finally:
+            del st.ALERTS.check
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
 def test_outbound_never_follows_a_redirect():
     """A redirected POST or token request is an error, never a second request to the place it points at."""
     seen = []
