@@ -17,9 +17,12 @@ off the open internet, or put it behind HTTPS and a sign-in of your own.
 - The limit is per address, not global. Each address (an IPv6 `/64` counts as one, since it is one customer's
   network) has its own count of wrong passwords. A wrong password is answered after one second, and the wait grows
   for each further wrong password from that address: one second for the first five, then doubling, to 30 seconds at
-  most. While an address is in its wait, its sign-ins are answered `429` without being checked. Other addresses are
-  not held up.
-- `/metrics` needs `METRICS_TOKEN` as a bearer token when it is set.
+  most. An address on a private network that is not a trusted proxy (a host on your LAN, or a Docker bridge without
+  `TRUSTED_PROXIES`) is not doubled: it waits one second after each wrong password, so a LAN guesser can try one
+  password a second without end. Use a long password. While an address is in its wait, its sign-ins are answered
+  `429` without being checked. Other addresses are not held up.
+- With `PASSWORD` set, `/metrics` answers only to `METRICS_TOKEN` sent as a bearer token; without `METRICS_TOKEN` it
+  answers nothing. Without `PASSWORD`, it is open, as the whole page is.
 
 ## Proxies
 
@@ -37,8 +40,11 @@ off the open internet, or put it behind HTTPS and a sign-in of your own.
 - Request bodies have a size limit per route: sign-in 4 KB, the Update call 4 KB, the Targets and Sites pages 64 KB.
   A pushed round may be 8 MB. A refused request is answered before its body is read, and the server then reads at
   most 5 seconds and 4 MB of what is left, so a sender cannot hold a thread.
-- One address holds at most 32 connections, unless it is a trusted proxy. Agents always get a thread, so a busy page
-  does not stop them.
+- One address holds at most 32 connections, unless it is a trusted proxy. Viewers share a pool of 96 request slots,
+  and a busy page does not hold back an agent's push. The server has 128 connection slots for everyone, though, and
+  idle connections take them too: four addresses holding 32 each make the server refuse new connections, agents
+  included, until those close or time out (30 seconds of silence). A viewer's request body must arrive within 5
+  seconds, an agent's push within 60.
 - Edits to targets and sites must be sent as `application/json`, which a form on another site cannot send, and only
   while signed in. Every field is checked as a target from a file is checked, and the list is written whole.
 - Host names that could be read as a command-line option are refused, wherever the target comes from.
