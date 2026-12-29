@@ -1650,7 +1650,8 @@ def test_store_writes_only_placeholder_values():
 
 
 def test_every_round_never_repeats_a_round_and_stops():
-    """The clock steps back once: no round runs twice, no sleep is longer than a step, and STOP ends the loop."""
+    """The clock goes back past the step that just ran: the step 300 that was never run is run (a guard on the
+    last step would wait a day), no step runs twice, no sleep is longer than a step, and STOP ends the loop."""
     import types
     clock, ran = {"now": 1000.0}, []
 
@@ -1665,45 +1666,107 @@ def test_every_round_never_repeats_a_round_and_stops():
             assert secs <= st.STEP
             clock["now"] += secs
             if self.calls == 1:
-                clock["now"] -= 700                   # the clock went back
-    saved = st.STOP, st.time
-    st.STOP, st.time = Stop(), types.SimpleNamespace(time=lambda: clock["now"], monotonic=time.monotonic)
+                clock["now"] -= 700                   # to 500 s: the step 300, not run yet
+    saved = st.STOP, st.time, st.log
+    st.STOP, st.log = Stop(), (lambda msg: None)
+    st.time = types.SimpleNamespace(time=lambda: clock["now"], monotonic=time.monotonic)
     try:
         st.every_round(ran.append)
     finally:
-        st.STOP, st.time = saved
-    assert ran == [900, 1200, 1500]
+        st.STOP, st.time, st.log = saved
+    assert ran == [900, 300, 600] and len(set(ran)) == len(ran), ran
+
+
+def test_a_round_that_took_less_than_a_step_from_its_real_start_is_not_reported():
+    """A round begun 200 s into its step and taking 150 s overran nothing: it is not logged as 350 s."""
+    import types
+    clock, lines, mono = {"now": 300.0 + 200}, [], iter([0.0, 150.0])
+    ran = []
+
+    class Stop:
+        def is_set(self):
+            return len(ran) >= 1
+
+        def wait(self, secs):
+            pass
+    saved = st.STOP, st.time, st.log
+    st.STOP = Stop()
+    st.time = types.SimpleNamespace(time=lambda: clock["now"], monotonic=lambda: next(mono))
+    st.log = lines.append
+    def round_takes_150_s(ts):
+        ran.append(ts)
+        clock["now"] += 150.0                         # the wall clock moves on while the round runs
+    try:
+        st.every_round(round_takes_150_s)
+    finally:
+        st.STOP, st.time, st.log = saved
+    assert ran == [300] and not any("took" in x for x in lines), lines
+
+
+def child_that_stops_itself(body, after):
+    """A python child that runs body, and sends itself SIGTERM once after() says it is up: the same handler a real
+    SIGTERM reaches, on every OS (_thread.interrupt_main runs a Python handler; Windows has SIGTERM as a name)."""
+    return ("import _thread, signal, sys, threading, time, urllib.request\n"
+            f"sys.path.insert(0, {str(st.HERE)!r})\n"
+            "def stop_when_up():\n"
+            f"    {after}\n"
+            "    _thread.interrupt_main(signal.SIGTERM)\n"
+            "threading.Thread(target=stop_when_up, daemon=True).start()\n" + body)
+
+
+def run_child(script, limit=60):
+    """Run the child: its exit code, and its output. A child that does not end in time fails the test."""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=limit)
+    return done.returncode, done.stdout + done.stderr
 
 
 def test_sigterm_stops_the_demo_cleanly():
-    """SIGTERM: exit code 0 within seconds, and the database is whole (POSIX: on Windows there is no SIGTERM to send)."""
-    import signal
+    """The server stops with exit code 0, says so in its log, and leaves the database whole."""
     import sqlite3
-    if os.name == "nt":
-        return
     with tempfile.TemporaryDirectory() as d:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        proc = subprocess.Popen([sys.executable, str(Path(st.__file__)), "--demo", "--bind", "127.0.0.1",
-                                 "--port", str(port), "--db", str(Path(d, "stop.db"))],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        after = ("while True:\n"
+                 f"        try:\n            urllib.request.urlopen('http://127.0.0.1:{port}/livez', timeout=1).read(); break\n"
+                 "        except OSError:\n            time.sleep(0.2)")
+        body = ("sys.argv = ['smoketrace.py', '--demo', '--bind', '127.0.0.1', '--port', '" + str(port) + "',"
+                f" '--db', {str(Path(d, 'stop.db'))!r}]\n"
+                "import smoketrace\nsmoketrace.main()\n")
+        code, out = run_child(child_that_stops_itself(body, after))
+        assert code == 0 and "stopped" in out, (code, out[-800:])
+        c = sqlite3.connect(Path(d, "demo.db"))
         try:
-            end = time.time() + 60
-            while True:
-                try:
-                    urllib.request.urlopen(f"http://127.0.0.1:{port}/livez", timeout=1).read()
-                    break
-                except OSError:
-                    assert time.time() < end and proc.poll() is None, "the demo did not start"
-                    time.sleep(0.2)
-            proc.send_signal(signal.SIGTERM)
-            assert proc.wait(timeout=8) == 0
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-        with sqlite3.connect(Path(d, "stop.db").with_name("demo.db")) as c:
             assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            c.close()
+
+
+def test_sigterm_ends_an_agent_whose_round_is_stuck_in_a_trace():
+    """A push agent with a trace still running when SIGTERM comes: it exits with code 0 at once, not after the
+    traceroute (the pool would otherwise wait for it)."""
+    after = ("while not globals().get('ticks'):\n        time.sleep(0.05)\n    time.sleep(0.5)")     # a trace has started
+    body = ("import json\nimport smoketrace as st\n"
+            "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+            "ticks = []\n"
+            "class Fake(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+            "        target = st.make_target('t1', 'g', 'T1', '10.0.0.9')\n"
+            "        self.wfile.write(json.dumps({'step': 300, 'pings': 20, 'trace_step': None, 'latest': None,\n"
+            "                                     'targets': [st.agent_view(target)]}).encode())\n"
+            "    def do_POST(self):\n"
+            "        self.rfile.read(int(self.headers.get('Content-Length') or 0))\n"
+            "        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+            "        self.wfile.write(b'{}')\n"
+            "    def log_message(self, *_):\n        pass\n"
+            "srv = ThreadingHTTPServer(('127.0.0.1', 0), Fake)\n"
+            "threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+            "def ping(targets, ts):\n    return {t['id']: [1.0] * 20 for t in targets}\n"
+            "def trace(t, ts):\n    ticks.append(ts)\n    time.sleep(60)\n    return []\n"
+            "st.run_agent(f'http://127.0.0.1:{srv.server_address[1]}', 'tok', ping, trace)\n")
+    code, out = run_child(child_that_stops_itself(body, after), limit=30)
+    assert code == 0 and "stopped" in out, (code, out[-800:])
 
 
 def test_many_agents_push_at_once():

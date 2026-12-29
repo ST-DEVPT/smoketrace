@@ -1663,15 +1663,19 @@ def prune_daily(path):
 
 
 def every_round(fn):
-    """fn(ts) once per step, ts the start of the step; ends with STOP. A clock that went back does not repeat a
-    round: the loop waits until the clock is past the last one. No sleep is longer than a step."""
-    last = None
+    """fn(ts) once per step, ts the start of the step; ends with STOP. A step this loop has run is never run again,
+    even when the clock goes back to it: the loop waits, and says so once. No sleep is longer than a step."""
+    done, warned = set(), False
     while not STOP.is_set():
         ts = int(time.time()) // STEP * STEP
-        if last is not None and ts <= last:
-            STOP.wait(min(STEP, max(1.0, last + STEP - time.time())))
+        if ts in done:
+            if not warned:
+                log(f"the clock is back at step {ts}, which already ran: waiting for the next one")
+                warned = True
+            STOP.wait(min(STEP, max(1.0, max(done) + STEP - time.time())))
             continue
-        last, started = ts, time.monotonic()
+        warned, done = False, {x for x in done if x > ts - 86400} | {ts}
+        started = time.monotonic()
         try:
             fn(ts)
         except Exception as e:
@@ -1686,6 +1690,7 @@ def checkpoint(path):
     """SQLite: fold the write-ahead log into the file, so the file alone holds the history after a stop."""
     if db_kind(path) == "sqlite":
         with db_open(path) as db:
+            db.execute("PRAGMA busy_timeout=2000")      # a stop must not wait the 30 s a round may wait
             db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
@@ -1800,7 +1805,15 @@ def run_agent(server, token, ping_fn, trace_fn):
             backlog.popleft()
 
     log(f"smoketrace agent: pushing to {server}")
-    run_main(lambda: every_round(one))
+    worker = threading.Thread(target=every_round, args=(one,), daemon=True)   # its probes may be queued for minutes
+    worker.start()
+    run_main(lambda: wait_for(worker))
+
+
+def wait_for(thread):
+    """Join in slices, so the main thread can take a signal while a daemon thread works."""
+    while thread.is_alive():
+        thread.join(1)
 
 
 def run_listener(listen, token, ping_fn, trace_fn):
@@ -1950,18 +1963,22 @@ def summary(db, src, t, now, full=True, spark=True, rows=None, paths=None):
     if full:
         segs, _ = route_segments(load_paths(db, src, t["id"], now - 86400) if paths is None else paths)
         out.update(route_changes=max(0, len(segs) - 1), last_change=segs[-1]["from"] if len(segs) > 1 else None)
-    if spark:
+    if full and spark:      # the sparkline goes with the routes: /api/target asks for neither
         out["spark"] = [[ts, None if m is None else round(m, 2), l] for ts, m, l, _ in rows]
     return out
 
 
 def summaries(db, src, targets, now, full=True, spark=True):
-    """summary() of each target, the reads for all of them in chunks: {target id: summary}."""
-    tids = [t["id"] for t in targets]
-    rows = bulk_rows(db, PING_SQL, src, tids, now - 86400)
-    paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400) if full else {}
-    return {t["id"]: summary(db, src, t, now, full, spark, rows.get(t["id"], []), paths.get(t["id"], []))
-            for t in targets}
+    """summary() of each target, read a chunk at a time: {target id: summary}."""
+    out = {}
+    for i in range(0, len(targets), BULK_CHUNK):
+        chunk = targets[i:i + BULK_CHUNK]
+        tids = [t["id"] for t in chunk]
+        rows = bulk_rows(db, PING_SQL, src, tids, now - 86400)
+        paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400) if full else {}
+        out.update({t["id"]: summary(db, src, t, now, full, spark, rows.get(t["id"], []), paths.get(t["id"], []))
+                    for t in chunk})
+    return out
 
 
 def probers(t, sources):
@@ -2135,18 +2152,22 @@ def board(db, sources, src, targets, rng, now, seen=None):
     nb = math.ceil((now - start) / width)
     out, events, problems, fleet = [], [], [], [[] for _ in range(nb)]
     mine = [t for t in targets if src in probers(t, sources)]
-    tids = [t["id"] for t in mine]
-    rows_of = bulk_rows(db, PING_SQL, src, tids, min(start, now - 86400))
-    paths_of = bulk_rows(db, PATH_SQL, src, tids, start)
-    if len(sources) > 1:      # the other sites' state over 24 h, one read each (none again if the memo has it)
-        for x in sources:
-            if x != src:
-                need = [t for t in mine if x in probers(t, sources) and (x, t["id"]) not in seen]
-                got = bulk_rows(db, PING_SQL, x, [t["id"] for t in need], now - 86400)
-                for t in need:
-                    seen[x, t["id"]] = status_now(got.get(t["id"], []), now, t)[0]
-    for t in mine:
-        rows = rows_of.get(t["id"], [])
+
+    def per_chunk():          # the reads of BULK_CHUNK targets at a time: one chunk in memory, not the whole site
+        for i in range(0, len(mine), BULK_CHUNK):
+            chunk = mine[i:i + BULK_CHUNK]
+            tids = [t["id"] for t in chunk]
+            rows_of = bulk_rows(db, PING_SQL, src, tids, min(start, now - 86400))
+            paths_of = bulk_rows(db, PATH_SQL, src, tids, start)
+            for x in sources:    # the other sites' state over 24 h, one read each (none again if the memo has it)
+                if x != src and len(sources) > 1:
+                    need = [t for t in chunk if x in probers(t, sources) and (x, t["id"]) not in seen]
+                    got = bulk_rows(db, PING_SQL, x, [t["id"] for t in need], now - 86400)
+                    for t in need:
+                        seen[x, t["id"]] = status_now(got.get(t["id"], []), now, t)[0]
+            for t in chunk:
+                yield t, rows_of.get(t["id"], []), paths_of.get(t["id"], [])
+    for t, rows, paths in per_chunk():
         st, last_ts, med, loss, jit, base = status_now(rows, now, t)
         seen[src, t["id"]] = st
         rows = [r for r in rows if r[0] >= start]
@@ -2162,7 +2183,7 @@ def board(db, sources, src, targets, rng, now, seen=None):
                 closs[i] = l
             if m is not None:
                 cmed[i].append(m)
-        segs, _ = route_segments(paths_of.get(t["id"], []))
+        segs, _ = route_segments(paths)
         changes = [sg["from"] for k, sg in enumerate(segs) if k > 0]
         meds = []
         for i, c in enumerate(cmed):
