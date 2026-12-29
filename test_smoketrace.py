@@ -1076,6 +1076,413 @@ def test_sign_in_and_metrics():
             srv.server_close()
 
 
+def fake_pull_agent(rounds, asks, go=None, ahead=None):
+    """A pull-mode agent that keeps `rounds` and answers the ones the server has not acknowledged, 24 at most. It
+    records the ack each request carried; `go` holds its first answer until set; `ahead` (seconds) makes its clock run
+    that far fast and says so in its answer, as new agents do."""
+    class Agent(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asks.append(body["ack"])
+            if go is not None and len(asks) == 1:
+                go.wait(5)
+            rounds[:] = [r for r in rounds if r["ts"] > body["ack"]]
+            answer = {"rounds": rounds[:24], "ip": None, "version": "0.17.0"}
+            if ahead is not None:
+                answer["sent"] = int(time.time()) + ahead
+            out = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *_):
+            pass
+    return Agent
+
+
+def test_a_pull_agent_is_asked_one_round_at_a_time():
+    """A pull still running for an agent is not joined by the next one: that one returns at once and the agent is
+    asked once."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        asks, go = [], threading.Event()
+        agent_srv, agent_url = serve(fake_pull_agent([], asks, go))
+        agent = {"token": TOKEN, "url": agent_url}
+        try:
+            first = threading.Thread(target=st.pull_agent, args=(db, "office", agent))
+            first.start()
+            for _ in range(500):
+                if asks:
+                    break
+                time.sleep(0.01)
+            st.pull_agent(db, "office", agent)           # the first is still waiting for the agent
+            assert len(asks) == 1, asks
+            go.set()
+            first.join(5)
+            assert not first.is_alive() and len(asks) == 1, asks
+        finally:
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_a_database_error_leaves_the_round_for_the_next_pull():
+    """A round that cannot be stored is not acknowledged: the agent sends it again on the next pull."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        ts = int(time.time()) // st.STEP * st.STEP
+        asks, rounds = [], [{"ts": ts, "pings": {"t": [1.0]}, "traces": {}}]
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks))
+        agent = {"token": TOKEN, "url": agent_url}
+        real_store, locked = st.store, [True]
+
+        def flaky_store(*a):
+            if locked:
+                locked.pop()
+                raise st.sqlite3.OperationalError("database is locked")
+            return real_store(*a)
+        try:
+            st.store = flaky_store
+            st.pull_agent(db, "office", agent)           # logged, not raised
+            st.store = real_store
+            st.pull_agent(db, "office", agent)
+            assert asks == [0, 0], asks                  # not acknowledged: asked again with the same ack
+            with st.db_open(db) as c:
+                assert c.execute("SELECT COUNT(*) FROM ping WHERE source='office'").fetchone()[0] == 1
+        finally:
+            st.store = real_store
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_an_ack_from_the_future_is_sent_once_and_never_kept():
+    """A pulled agent whose clock ran a day ahead sends rounds a day ahead, then normal ones. The server sends that
+    ack once and keeps nothing from the future; a restart reads the kept ack from meta and does not ask again."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now = int(time.time()) // st.STEP * st.STEP
+        ahead, n = now + 86400, lambda ts, v: {"ts": ts, "pings": {"t": [v]}, "traces": {}}
+        rounds, asks = [n(now - 600, 1.0)], []
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks))
+        agent = {"token": TOKEN, "url": agent_url}
+        try:
+            st.pull_agent(db, "office", agent)
+            assert asks == [0] and st.PULL_ACK["office"] == now - 600, asks
+            st.PULL_ACK.clear()                          # as after a restart: the ack comes back from meta
+            rounds[:] = [n(now - 300, 2.0)]
+            st.pull_agent(db, "office", agent)
+            assert asks == [0, now - 600] and st.PULL_ACK["office"] == now - 300, asks
+            rounds[:] = [n(ahead, 9.0), n(now, 3.0)]
+            st.pull_agent(db, "office", agent)
+            assert asks == [0, now - 600, now - 300, ahead], asks      # ahead is sent once, in the next request
+            assert st.PULL_ACK["office"] == 0
+            rounds[:] = [n(now + 300, 4.0)]
+            st.pull_agent(db, "office", agent)
+            assert asks[-1] == 0 and st.PULL_ACK["office"] == now + 300, asks   # the third pull after it: not ahead
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='office' AND target='t' ORDER BY ts").fetchall()
+                assert [r[0] for r in rows] == [now - 600, now - 300, now, now + 300], rows   # the future one is not
+        finally:
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_a_clock_that_ran_ahead_and_was_corrected_loses_no_rounds():
+    """The agent's clock ran a day ahead, stamped a round a day ahead, then was corrected. That round is dropped
+    by the agent; the rounds behind it reach the server and no ack from the future is ever kept."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        srv.shutdown()
+        srv.server_close()
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        ticks, orig = [], st.every_round
+        st.every_round = lambda fn: ticks.append(fn)
+        try:
+            threading.Thread(target=st.run_listener,
+                             args=(f"127.0.0.1:{port}", "pull-" + TOKEN,
+                                   lambda targets, ts: {t["id"]: [7.0] * 20 for t in targets},
+                                   lambda t, ts: [hop(1, "10.0.0.9")]), daemon=True).start()
+            for _ in range(50):
+                if ticks:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.3)
+            agent = {"token": "pull-" + TOKEN, "url": f"http://127.0.0.1:{port}"}
+            st.Handler.agents["office"] = agent
+            st.pull_agent(db, "office", agent)                    # the agent learns its targets
+            now = int(time.time()) // 300 * 300
+            ticks[0](now + 86400)                                  # stamped while the clock ran a day ahead
+            ticks[0](now - 600)
+            ticks[0](now - 300)
+            st.pull_agent(db, "office", agent)
+            ticks[0](now)
+            st.pull_agent(db, "office", agent)
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='office' AND target='t' ORDER BY ts").fetchall()
+            assert [r[0] for r in rows] == [now - 600, now - 300, now], rows
+            assert st.PULL_ACK["office"] == now <= int(time.time()) + 300, st.PULL_ACK
+        finally:
+            st.every_round = orig
+            st.Handler.agents.pop("office", None)
+            st.PULL_ACK.clear()
+
+
+def test_a_pushing_agent_with_its_clock_ahead_has_its_rounds_moved_back_and_is_said_so_once():
+    """A new agent sends "sent" (its own time) with each push. A clock an hour fast moves its rounds back by whole
+    steps, to their true times, and the log says so once for that agent."""
+    import contextlib
+    import io
+    import re
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        try:
+            now, fast, buf = int(time.time()) // st.STEP * st.STEP, 3600, io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                for k in (0, 1):
+                    call(url + "/api/agent/push", {"ts": now + fast + k * 300, "pings": {"t": [5.0]}, "traces": {},
+                                                   "sent": int(time.time()) + fast})
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='porto' AND target='t' ORDER BY ts").fetchall()
+            assert [r[0] for r in rows] == [now, now + 300], rows
+            said = re.findall(r"porto's clock is ([-+]\d+) s", buf.getvalue())
+            assert len(said) == 1 and 3599 <= abs(int(said[0])) <= 3601, buf.getvalue()
+        finally:
+            st.CLOCK_TOLD.clear()
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_pulled_agent_with_its_clock_ahead_is_acknowledged_by_its_own_time():
+    """A pulled agent's answer says its clock too: its rounds are moved back by the same whole steps, and the ack is
+    the round's own time, which is the one the agent still holds."""
+    import contextlib
+    import io
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now = int(time.time()) // st.STEP * st.STEP
+        asks, agent_srv, rounds = [], None, [{"ts": now + 3600, "pings": {"t": [4.0]}, "traces": {}}]
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks, ahead=3600))
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                st.pull_agent(db, "office", {"token": TOKEN, "url": agent_url})
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='office' AND target='t'").fetchall()
+            assert rows == [(now,)], rows
+            assert asks == [0] and st.PULL_ACK["office"] == now + 3600, (asks, st.PULL_ACK)
+        finally:
+            st.PULL_ACK.clear()
+            st.CLOCK_TOLD.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_an_older_agent_refused_for_its_time_is_told_how_far_its_clock_is():
+    """An agent that sends no "sent" is refused as before, and the 400 answer and the log say how many seconds its
+    round is ahead of, or behind, this server's clock."""
+    import contextlib
+    import io
+    import re
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now, buf = int(time.time()), io.StringIO()
+        try:
+            for ts, word in ((now + 3600, "ahead"), (now - 40 * 86400, "behind")):
+                with contextlib.redirect_stderr(buf):
+                    try:
+                        call(url + "/api/agent/push", {"ts": ts, "pings": {"t": [5.0]}, "traces": {}})
+                        raise AssertionError("accepted")
+                    except urllib.error.HTTPError as e:
+                        answer = e.read().decode()
+                        assert e.code == 400, e.code
+                m = re.search(r"round time is (\d+) s (ahead|behind)", answer)
+                assert m and m.group(2) == word, answer
+                assert abs(int(m.group(1)) - abs(ts - now)) <= 1, answer
+            assert "rejected a round from porto: round time is" in buf.getvalue(), buf.getvalue()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_pulled_batch_checks_alerts_after_each_round():
+    """ALERT_ROUNDS counts rounds, so a pulled batch of three is checked three times, not once."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now = int(time.time()) // st.STEP * st.STEP
+        rounds = [{"ts": now - 900 + k * 300, "pings": {"t": [1.0]}, "traces": {}} for k in range(3)]
+        asks, checked = [], []
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks))
+        st.ALERTS.check = lambda path, name: checked.append(name)      # an instance attribute: removed below
+        try:
+            st.pull_agent(db, "office", {"token": TOKEN, "url": agent_url})
+            assert checked == ["office"] * 3, checked
+        finally:
+            del st.ALERTS.check
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_backlogs_hold_each_round_as_the_bytes_it_is_sent_as():
+    """Both backlogs keep a round as compact JSON bytes. A push sends them with the clock spliced in, and a pull
+    answer joins them: the wire bytes contain the round exactly as stored, never a second encoding of it."""
+    seen = []
+
+    class Server(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.reply(200, json.dumps({"step": 300, "pings": 20, "targets": [{"id": "t", "host": "10.0.0.9",
+                                                                            "probe": "icmp"}]}).encode())
+
+        def do_POST(self):
+            seen.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.reply(200, b'{"ok":true}')
+
+        def reply(self, code, body):
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+    srv, url = serve(Server)
+    ticks, saved = [], (st.every_round, st.STEP, st.PINGS, st.TRACE_STEP)
+    st.every_round = lambda fn: ticks.append(fn)
+    try:
+        st.run_agent(url, TOKEN, lambda targets, ts: {t["id"]: [1.0] * 20 for t in targets},
+                     lambda t, ts: [hop(1, "10.0.0.9")])
+        ticks[0](600)
+        doc = json.loads(seen[0])
+        assert doc["ts"] == 600 and isinstance(doc["sent"], int) and doc["traces"]["t"][0]["ip"] == "10.0.0.9"
+        plain = json.dumps({k: v for k, v in doc.items() if k != "sent"}, separators=(",", ":")).encode()
+        assert seen[0] == plain[:-1] + b',"sent":%d}' % doc["sent"], seen[0][:200]
+    finally:
+        st.every_round, st.STEP, st.PINGS, st.TRACE_STEP = saved
+        srv.shutdown()
+        srv.server_close()
+    # the pull side: its answer holds the stored round byte for byte
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    ticks, orig = [], st.every_round
+    st.every_round = lambda fn: ticks.append(fn)
+    try:
+        threading.Thread(target=st.run_listener,
+                         args=(f"127.0.0.1:{port}", "pull-" + TOKEN,
+                               lambda targets, ts: {t["id"]: [7.0] * 20 for t in targets},
+                               lambda t, ts: [hop(1, "10.0.0.9")]), daemon=True).start()
+        for _ in range(50):
+            if ticks:
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+
+        def ask():
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/agent/pull", headers={
+                "Authorization": "Bearer pull-" + TOKEN, "Content-Type": "application/json"},
+                data=json.dumps({**st.steps(), "ack": 0, "targets": [st.agent_view(target("t"))]}).encode())
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.read()
+        ask()
+        ticks[0](600)
+        raw = ask()
+        answer = json.loads(raw)
+        assert set(answer) == {"rounds", "ip", "version", "sent"} and len(answer["rounds"]) == 1, answer
+        assert json.dumps(answer["rounds"][0], separators=(",", ":")).encode() in raw, raw[:300]
+    finally:
+        st.every_round = orig
+
+
+def test_a_pull_agents_first_round_waits_for_its_targets():
+    """A pull agent has no targets until the server first asks. Its first round waits for them rather than giving the
+    step away: it is probed as soon as they come, and the server gets it on its next pull."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    ticks, orig = [], st.every_round
+    st.every_round = lambda fn: ticks.append(fn)
+
+    def ask():
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/agent/pull", headers={
+            "Authorization": "Bearer pull-" + TOKEN, "Content-Type": "application/json"},
+            data=json.dumps({**st.steps(), "ack": 0, "targets": [st.agent_view(target("t"))]}).encode())
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read())
+    try:
+        threading.Thread(target=st.run_listener, daemon=True,
+                         args=(f"127.0.0.1:{port}", "pull-" + TOKEN,
+                               lambda targets, ts: {t["id"]: [7.0] * 20 for t in targets},
+                               lambda t, ts: [hop(1, "10.0.0.9")])).start()
+        for _ in range(50):
+            if ticks:
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+        ts = int(time.time()) // st.STEP * st.STEP + st.STEP    # a step ahead: the wait then lasts minutes, not seconds
+        first = threading.Thread(target=ticks[0], args=(ts,), daemon=True)
+        first.start()
+        first.join(0.3)
+        assert first.is_alive(), "the first round did not wait for its targets"
+        ask()                                                   # the server asks: the targets come
+        first.join(5)
+        assert not first.is_alive()
+        rounds = ask()["rounds"]
+        assert [r["ts"] for r in rounds] == [ts], rounds
+    finally:
+        st.every_round = orig
+
+
+def test_import_rrd_keeps_every_row_at_smokepings_step_and_leaves_no_gap_in_rounds():
+    """SmokePing's step, not 300 s, spaces the rows: at 60 s every row is kept, and `rounds` has every step of the
+    hourly rows too, so the board finds no gap of over 3 steps (a false "quiet" and "back" every hour otherwise)."""
+    def fake_fetch(cmd, **kw):          # rrdtool is not on this machine: its output is made here, one row per step
+        res = int(cmd[cmd.index("-r") + 1])
+        start, end = int(cmd[cmd.index("-s") + 1]), int(cmd[cmd.index("-e") + 1])
+        out = ["loss median ping1 ping2"]
+        out += [f"{k * res}: 0.0000000000e+00 1.2000000000e-02 1.1000000000e-02 1.3000000000e-02"
+                for k in range(start // res + 1, end // res + 1)]
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(out) + "\n", "")
+    with tempfile.TemporaryDirectory() as d:
+        cfg = smokeping_dir(d)
+        Path(d, "config").write_text(SMOKEPING_MAIN.replace("step = 300", "step = 60"), encoding="utf-8")
+        Path(d, "rrd", "Internet").mkdir(parents=True)
+        Path(d, "rrd", "Internet", "Cloudflare.rrd").write_bytes(b"")     # the file only has to exist
+        db, saved = Path(d, "s.db"), (st.STEP, st.shutil.which, st.subprocess.run)
+        st.shutil.which, st.subprocess.run = lambda name: "/usr/bin/rrdtool", fake_fetch
+        now = int(time.time())
+        try:
+            st.import_rrd(args(smokeping=cfg, db=db, import_rrd=str(Path(d, "rrd"))))
+            assert st.STEP == 60
+        finally:
+            st.STEP, st.shutil.which, st.subprocess.run = saved
+        with st.db_open(db) as c:
+            pings = [r[0] for r in c.execute(
+                "SELECT ts FROM ping WHERE source='home' AND target='internet-cloudflare'")]
+            rounds = [r[0] for r in c.execute("SELECT ts FROM rounds WHERE source='home' ORDER BY ts")]
+        assert sum(1 for t in pings if t >= now - 3 * 86400) >= 4000, len(pings)     # 60 s rows, none collapsed
+        gaps = [b - a for a, b in zip(rounds, rounds[1:])]
+        assert gaps and max(gaps) <= 3 * 60, (len(rounds), max(gaps, default=None))
+
+
 def test_outbound_never_follows_a_redirect():
     """A redirected POST or token request is an error, never a second request to the place it points at."""
     seen = []

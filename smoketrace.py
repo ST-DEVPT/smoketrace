@@ -1327,14 +1327,37 @@ def clean_hops(hops):
     return out
 
 
-def clean_round(p, ids, now):
+CLOCK_TOLD = set()     # agents told, once each, that their clock is off
+
+
+def clock_skew(p, now, name):
+    """Whole steps an agent's clock is off, from the "sent" that new agents add to a push or a pull answer: its
+    rounds move by that many steps. Under a step is not a wrong clock (a late round keeps its time), and an old agent
+    sends no "sent", so its rounds keep their own times."""
+    sent = sane_ts(p.get("sent"))
+    off = now - sent if sent is not None else 0
+    if abs(off) < STEP:
+        return 0
+    skew = round(off / STEP) * STEP
+    if name not in CLOCK_TOLD:
+        CLOCK_TOLD.add(name)
+        log(f"{name}'s clock is {off:+d} s off this server's; its rounds are moved by {skew:+d} s")
+    return skew
+
+
+def clean_round(p, ids, now, name=""):
     """Validate an agent's round and rebuild it from known fields only. -> (ts, pings or None, traces, dropped).
     Only a round that is wrong as a whole is refused (ValueError). A target the agent is no longer given (edited
     out between its fetch and its push) or one target's bad figures drop that part alone, named in `dropped`:
     one refused round used to stop an agent's every round after it."""
     if not isinstance(p, dict):
         raise ValueError("round must be an object")
-    ts = _int(p.get("ts"), now - RETENTION_DAYS * 86400 + 1, now + STEP) // STEP * STEP
+    raw = _int(p.get("ts"), 0, 2 ** 40)
+    ts = raw + clock_skew(p, now, name)
+    if not now - RETENTION_DAYS * 86400 + 1 <= ts <= now + STEP:
+        d = raw - now       # the agent's own time, as the 400 answer and the log say it: how far off its clock is
+        raise ValueError(f"round time is {abs(d)} s {'ahead of' if d > 0 else 'behind'} this server's clock")
+    ts = ts // STEP * STEP
     if not isinstance(p.get("pings") if p.get("pings") is not None else {}, dict):
         raise ValueError("pings must be an object")
     if not isinstance(p.get("traces") or {}, dict):
@@ -1938,7 +1961,7 @@ def refused(code, body):
 def run_agent(server, token, ping_fn, trace_fn):
     """Push mode: probe from here, push each round to the server; keep rounds while it is unreachable."""
     def call(path, body=None):
-        req = urllib.request.Request(server + path, data=body and json.dumps(body).encode(),
+        req = urllib.request.Request(server + path, data=body,
                                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                                               "User-Agent": f"smoketrace-agent/{VERSION}"})
         try:
@@ -1965,17 +1988,19 @@ def run_agent(server, token, ping_fn, trace_fn):
         if targets:
             pings, traces = probe_round(targets, ts, ping_fn, trace_fn, lossy.fresh)
             lossy.update(pings)
-            backlog.append({"ts": ts, "pings": pings, "traces": traces, "ip": my_ip()})     # "ip": 0.13
+            payload = json.dumps({"ts": ts, "pings": pings, "traces": traces, "ip": my_ip()}, separators=(",", ":"))
+            backlog.append((ts, payload.encode()))       # "ip": 0.13; kept as the bytes that go on the wire
         while backlog:
+            body = backlog[0][1][:-1] + b',"sent":%d}' % int(time.time())   # the clock now, spliced in, not re-encoded
             try:
-                call("/api/agent/push", backlog[0])
+                call("/api/agent/push", body)
             except urllib.error.HTTPError as e:
                 why = e.read(4000).decode("utf-8", "replace")
                 if not refused(e.code, why):     # a wrong token, a server in trouble, a proxy: keep it for later
                     log(f"push to {server} failed, {len(backlog)} round(s) kept: {e} {why[:300]}")
                     break
                 # refused for what it holds: sending it again cannot help, and it must not hold up the rest
-                log(f"push to {server}: the round of {backlog[0]['ts']} was refused and is dropped: {e} {why[:300]}")
+                log(f"push to {server}: the round of {backlog[0][0]} was refused and is dropped: {e} {why[:300]}")
             except Exception as e:
                 log(f"push to {server} failed, {len(backlog)} round(s) kept: {e}")
                 break
@@ -1997,7 +2022,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
     """Pull mode: the server comes to us each round with our targets and takes the rounds we have."""
     host, _, port = listen.rpartition(":")
     state = {"targets": [], "backlog": deque(maxlen=AGENT_BACKLOG), "lossy": Lossy(), "ip": None}
-    lock = threading.Lock()
+    lock, got_targets = threading.Lock(), threading.Event()
 
     class Pull(BaseHTTPRequestHandler):
         timeout = 30            # a silent server does not hold a thread
@@ -2014,15 +2039,23 @@ def run_listener(listen, token, ping_fn, trace_fn):
                 body = json.loads(read_body(self.rfile, min(max(size, 0), MAX_PUSH)))
                 with lock:
                     state["targets"] = agent_targets(body["targets"])
+                    got_targets.set()
                     take_steps(body)
                     ack = _int(body.get("ack") or 0, 0, 2 ** 40)
-                    while state["backlog"] and state["backlog"][0]["ts"] <= ack:
+                    while state["backlog"] and state["backlog"][0][0] <= ack:
                         state["backlog"].popleft()      # the server has these: drop them only now
-                    rounds = list(state["backlog"])[:PULL_BATCH]
+                    # a round stamped ahead of this clock was stamped by a clock that was wrong: it is dropped, not
+                    # sent (the server would never take it, and it would hold back the rounds behind it)
+                    kept = deque(e for e in state["backlog"] if e[0] <= int(time.time()) + STEP)
+                    if len(kept) < len(state["backlog"]):
+                        log(f"dropped {len(state['backlog']) - len(kept)} round(s) stamped ahead of this clock")
+                    state["backlog"] = kept
+                    rounds, ip = [p for _, p in list(kept)[:PULL_BATCH]], state["ip"]
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 return self.reply(400, json.dumps({"error": str(e)}).encode())
-            self.reply(200, json.dumps({"rounds": rounds, "ip": state["ip"], "version": VERSION},
-                                       separators=(",", ":")).encode())
+            # the rounds are JSON already: they are joined into the answer, not encoded again
+            tail = json.dumps({"ip": ip, "version": VERSION, "sent": int(time.time())}, separators=(",", ":"))
+            self.reply(200, b'{"rounds":[' + b",".join(rounds) + b"]," + tail[1:].encode())
 
         def reply(self, code, body):
             self.send_response(code)
@@ -2035,14 +2068,18 @@ def run_listener(listen, token, ping_fn, trace_fn):
             pass
 
     def one(ts):
+        # until the server has asked, there are no targets: the first round waits for them (up to the step's end)
+        # instead of giving its step away
+        got_targets.wait(max(0, ts + STEP - time.time() - 1))
         state["ip"] = my_ip()
         with lock:
             targets = list(state["targets"])
         if targets:
             pings, traces = probe_round(targets, ts, ping_fn, trace_fn, state["lossy"].fresh)
             state["lossy"].update(pings)
+            payload = json.dumps({"ts": ts, "pings": pings, "traces": traces}, separators=(",", ":")).encode()
             with lock:
-                state["backlog"].append({"ts": ts, "pings": pings, "traces": traces})
+                state["backlog"].append((ts, payload))
 
     threading.Thread(target=every_round, args=(one,), daemon=True).start()
     log(f"smoketrace agent: waiting for the server on {listen}")
@@ -2051,11 +2088,50 @@ def run_listener(listen, token, ping_fn, trace_fn):
 
 
 PULL_ACK = {}
+PULL_LOCKS = {}
 
 
 def pull_agent(path, name, agent):
-    """Ask a pull-mode agent for its rounds (with its targets and our step and pings), store them, acknowledge."""
-    ack = PULL_ACK.get(name, 0)
+    """Pull an agent's rounds, one pull at a time: a pull still running (a slow agent) is not piled on by the next.
+    A database error is logged; the rounds it did not acknowledge are pulled again next time."""
+    if not PULL_LOCKS.setdefault(name, threading.Lock()).acquire(blocking=False):
+        return
+    try:
+        pull_rounds(path, name, agent)
+    except Exception as e:
+        log(f"pull from {name} failed, its rounds are pulled again next time: {e!r}")
+    finally:
+        PULL_LOCKS[name].release()
+
+
+def sane_ts(v):
+    """v as a round time or ack: a whole number of seconds since the epoch, else None."""
+    try:
+        return _int(v, 0, 2 ** 40)
+    except ValueError:
+        return None
+
+
+def pull_ack_of(path, name):
+    """The ack to send an agent first: the one kept in meta (a restart does not ask for its rounds again). A value
+    above now + STEP is a bad clock's leftover, dropped."""
+    if name not in PULL_ACK:
+        with db_open(path) as c:
+            row = c.execute("SELECT v FROM meta WHERE k=?", (f"pull_ack:{name}",)).fetchone()
+        ack = sane_ts(int(row[0])) if row and row[0] and row[0].isdigit() else None
+        PULL_ACK[name] = ack if ack is not None and ack <= int(time.time()) + STEP else 0
+    return PULL_ACK[name]
+
+
+def remember_ack(path, name, ack):
+    if PULL_ACK.get(name) != ack:
+        with db_open(path) as c:
+            c.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"pull_ack:{name}", str(ack)))
+        PULL_ACK[name] = ack
+
+
+def pull_rounds(path, name, agent):
+    ack = pull_ack_of(path, name)
     for _ in range(AGENT_BACKLOG // PULL_BATCH + 1):
         mine = targets_for(name)
         body = {**steps(), "ack": ack, "targets": [agent_view(t) for t in mine]}
@@ -2064,6 +2140,7 @@ def pull_agent(path, name, agent):
                                               "Content-Type": "application/json", "User-Agent": "smoketrace"})
         try:
             with OPENER.open(req, timeout=30) as r:
+                now = int(time.time())
                 got = read_json(r, 64 << 20)
             rounds = got["rounds"]
         except urllib.error.HTTPError as e:
@@ -2075,21 +2152,33 @@ def pull_agent(path, name, agent):
             return
         note_site(path, name, site_ip(got.get("ip")))
         AGENT_VERSIONS[name] = got.get("version") if VERSION_RE.fullmatch(str(got.get("version"))) else None
-        now, ids = int(time.time()), {t["id"] for t in mine}
+        ids, batch, stored = {t["id"] for t in mine}, 0, True
+        sent = sane_ts(got.get("sent"))              # the agent's clock when it answered: new agents only
         for r in rounds if isinstance(rounds, list) else []:
+            # a round the server refuses is acknowledged too: it would be refused again. The ack goes beyond now + STEP
+            # only once (below), so a round from the future is never kept waiting in the agent's backlog
+            raw = sane_ts(r.get("ts")) if isinstance(r, dict) else None
             try:
-                ts, pings, traces, dropped = clean_round(r, ids, now)
-                store(path, *round_rows(name, ts, pings, traces), now)
-                if dropped:
-                    log(f"from {name}'s round {ts}, left out: {'; '.join(dropped[:5])}")
+                ts, pings, traces, dropped = clean_round({**r, "sent": sent} if sent is not None else r, ids, now, name)
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 log(f"rejected a round from {name}: {e}")
-            if isinstance(r, dict) and isinstance(r.get("ts"), int):
-                ack = max(ack, r["ts"])
-        PULL_ACK[name] = ack
-        if rounds:
-            ALERTS.check(path, name)
-        if len(rounds) < PULL_BATCH:
+            else:
+                try:
+                    store(path, *round_rows(name, ts, pings, traces), now)
+                except Exception as e:      # a database error: the rounds from here are pulled again next time
+                    log(f"cannot store a round from {name}, it is pulled again next time: {e!r}")
+                    stored = False
+                    break
+                ALERTS.check(path, name)    # after each round, so a batch counts as the rounds it holds
+                if dropped:
+                    log(f"from {name}'s round {ts}, left out: {'; '.join(dropped[:5])}")
+            if raw is not None:
+                batch = max(batch, raw)
+        # the ack is this answer's own rounds only; one ahead of the cap is sent once more, never kept
+        cap = (now if sent is None else sent) + STEP      # the ack is in the agent's own time
+        ack = batch
+        remember_ack(path, name, batch if batch <= cap else 0)
+        if not stored or (len(rounds) < PULL_BATCH and batch <= cap):
             return
 
 
@@ -3191,7 +3280,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, b'{"error":"bad token"}', "application/json")
         now = int(time.time())
         try:
-            ts, pings, traces, dropped = clean_round(json.loads(body), {t["id"] for t in targets_for(name)}, now)
+            ts, pings, traces, dropped = clean_round(json.loads(body), {t["id"] for t in targets_for(name)}, now, name)
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             log(f"rejected a round from {name}: {e}")
             return self.send(400, json.dumps({"error": f"bad round: {e}"}).encode(), "application/json")
@@ -3419,10 +3508,13 @@ def rrd_rows(source, tid, names, data, res):
 
 def import_rrd(a):
     """One-off: every <datadir>/<path>/<Target>[~slave].rrd into the database, up to RETENTION_DAYS back."""
+    global STEP
     if not shutil.which("rrdtool"):
         raise SystemExit("rrdtool not found: run this on the SmokePing machine (it has rrdtool), or install it")
     root = Path(a.import_rrd)
-    known = {t["id"] for t in load_config(a)["targets"]} if a.smokeping else None
+    cfg = load_config(a) if a.smokeping else None
+    STEP = cfg["step"] if cfg else STEP_ENV or STEP      # the rows are STEP apart: set before any row is read
+    known = {t["id"] for t in cfg["targets"]} if cfg else None
     db = a.db or HERE / "smoketrace.db"
     init_db(db, a.name)
     now = int(time.time())
@@ -3434,8 +3526,9 @@ def import_rrd(a):
         if known is not None and tid not in known:
             skipped += 1
             continue
-        rows = []
-        for start, end, res in ((now - RETENTION_DAYS * 86400, now - 3 * 86400, 3600), (now - 3 * 86400, now, STEP)):
+        rows, rounds = [], []
+        split = (now - 3 * 86400) // 3600 * 3600        # on an hour: the hourly rows and the STEP rows meet there
+        for start, end, res in ((now - RETENTION_DAYS * 86400, split, 3600), (split, now, STEP)):
             r = subprocess.run(["rrdtool", "fetch", str(f), "AVERAGE", "-s", str(start), "-e", str(end), "-r", str(res)],
                                capture_output=True, text=True)
             if r.returncode != 0:
@@ -3443,9 +3536,14 @@ def import_rrd(a):
                 continue
             names, data = parse_rrd_fetch(r.stdout)
             step = data[1][0] - data[0][0] if len(data) > 1 else res
-            rows += rrd_rows(src, tid, names, data, step)
+            part = rrd_rows(src, tid, names, data, step)
+            rows += part
+            # an hourly row stands for an hour of rounds: the board reads a gap of over 3 steps as "quiet", so every
+            # step inside it is a round in `rounds` too
+            rounds += [(src, row[2] + k * STEP) for row in part for k in range(max(1, step // STEP))]
         with db_open(db) as c:
             c.executemany("INSERT OR IGNORE INTO ping VALUES (?,?,?,?,?,?,?)", rows)   # smoketrace's own rounds win
+            c.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", rounds)
         done += 1
         log(f"{f.relative_to(root)}: {len(rows)} rounds as {tid} from {src}")
     log(f"imported {done} RRD files" + (f", skipped {skipped} with no target in the config" if skipped else ""))
