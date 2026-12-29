@@ -902,6 +902,27 @@ def test_http_bounds_and_order():
             srv.server_close()
 
 
+def test_a_refused_push_is_answered_before_its_body_arrives():
+    """A bad token gets its 401 at once, from the headers alone; a client that sends the whole body still reads it."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        try:
+            s = socket.create_connection(srv.server_address)
+            s.settimeout(1.5)
+            s.sendall(b"POST /api/agent/push HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer wrong-token-xxxxxx\r\n"
+                      b"Content-Type: application/json\r\nContent-Length: 1048576\r\n\r\n")   # no body at all
+            status = s.makefile("rb").readline()                       # within 1.5 s, or the read times out
+            assert status.startswith(b"HTTP/1.") and b" 401 " in status, status
+            s.close()
+            e = expect_http(401, lambda: urllib.request.urlopen(urllib.request.Request(
+                url + "/api/agent/push", data=b"x" * (1 << 20), method="POST",
+                headers={"Authorization": "Bearer wrong-token-xxxxxx"}), timeout=5))
+            assert json.loads(e.read())["error"] == "bad token"                  # the whole body sent: no reset
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 def test_the_server_bounds_its_threads():
     """Past its slots a connection is closed at once, and the slots come back when a silent client is dropped."""
     with tempfile.TemporaryDirectory() as d:

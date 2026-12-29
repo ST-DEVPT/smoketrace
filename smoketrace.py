@@ -928,9 +928,9 @@ def read_json(r, limit):
     return json.loads(out)
 
 
-def read_body(rfile, size):
-    """`size` bytes of a request, within HTTP_TOTAL seconds: a socket timeout is per read, so a trickle never ends."""
-    deadline, out = time.monotonic() + HTTP_TOTAL, bytearray()
+def read_body(rfile, size, total=HTTP_TOTAL):
+    """`size` bytes of a request, within `total` seconds: a socket timeout is per read, so a trickle never ends."""
+    deadline, out = time.monotonic() + total, bytearray()
     while len(out) < size:
         chunk = rfile.read1(min(65536, size - len(out)))
         if not chunk:
@@ -2678,10 +2678,15 @@ class Handler(BaseHTTPRequestHandler):
         self.json({"ok": True})
 
     def refuse(self, code, body, size):
-        """An answer without the body's use. The body is read first, up to 4 MB: closing with it unread resets the
-        connection before the client has seen the answer, and an agent then takes it for a network fault."""
-        read_body(self.rfile, min(max(size, 0), 4 << 20))
+        """Answer at once, then read what the refused client sent (5 s and 4 MB at most, for its sake): closing with
+        the body unread resets the connection before the client has seen the answer."""
         self.send(code, body, "application/json")
+        self.wfile.flush()
+        try:
+            self.connection.settimeout(5)
+            read_body(self.rfile, min(max(size, 0), 4 << 20), total=5)
+        except OSError:
+            pass
 
     @classmethod
     def fresh_board(cls, db, src, rng, now):
