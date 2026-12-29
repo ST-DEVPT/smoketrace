@@ -1434,7 +1434,7 @@ def test_a_pull_agents_first_round_waits_for_its_targets():
                 break
             time.sleep(0.05)
         time.sleep(0.3)
-        ts = int(time.time()) // st.STEP * st.STEP + st.STEP     # a step ahead: the wait then lasts minutes, not seconds
+        ts = int(time.time()) // st.STEP * st.STEP + st.STEP    # a step ahead: the wait then lasts minutes, not seconds
         first = threading.Thread(target=ticks[0], args=(ts,), daemon=True)
         first.start()
         first.join(0.3)
@@ -1446,6 +1446,37 @@ def test_a_pull_agents_first_round_waits_for_its_targets():
         assert [r["ts"] for r in rounds] == [ts], rounds
     finally:
         st.every_round = orig
+
+
+def test_import_rrd_keeps_every_row_at_smokepings_step_and_leaves_no_gap_in_rounds():
+    """SmokePing's step, not 300 s, spaces the rows: at 60 s every row is kept, and `rounds` has every step of the
+    hourly rows too, so the board finds no gap of over 3 steps (a false "quiet" and "back" every hour otherwise)."""
+    def fake_fetch(cmd, **kw):          # rrdtool is not on this machine: its output is made here, one row per step
+        res = int(cmd[cmd.index("-r") + 1])
+        start, end = int(cmd[cmd.index("-s") + 1]), int(cmd[cmd.index("-e") + 1])
+        out = ["loss median ping1 ping2"]
+        out += [f"{k * res}: 0.0000000000e+00 1.2000000000e-02 1.1000000000e-02 1.3000000000e-02"
+                for k in range(start // res + 1, end // res + 1)]
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(out) + "\n", "")
+    with tempfile.TemporaryDirectory() as d:
+        cfg = smokeping_dir(d)
+        Path(d, "config").write_text(SMOKEPING_MAIN.replace("step = 300", "step = 60"), encoding="utf-8")
+        Path(d, "rrd", "Internet").mkdir(parents=True)
+        Path(d, "rrd", "Internet", "Cloudflare.rrd").write_bytes(b"")     # the file only has to exist
+        db, saved = Path(d, "s.db"), (st.STEP, st.shutil.which, st.subprocess.run)
+        st.shutil.which, st.subprocess.run = lambda name: "/usr/bin/rrdtool", fake_fetch
+        now = int(time.time())
+        try:
+            st.import_rrd(args(smokeping=cfg, db=db, import_rrd=str(Path(d, "rrd"))))
+            assert st.STEP == 60
+        finally:
+            st.STEP, st.shutil.which, st.subprocess.run = saved
+        with st.db_open(db) as c:
+            pings = [r[0] for r in c.execute("SELECT ts FROM ping WHERE source='home' AND target='internet-cloudflare'")]
+            rounds = [r[0] for r in c.execute("SELECT ts FROM rounds WHERE source='home' ORDER BY ts")]
+        assert sum(1 for t in pings if t >= now - 3 * 86400) >= 4000, len(pings)     # 60 s rows, none collapsed
+        gaps = [b - a for a, b in zip(rounds, rounds[1:])]
+        assert gaps and max(gaps) <= 3 * 60, (len(rounds), max(gaps, default=None))
 
 
 def test_outbound_never_follows_a_redirect():

@@ -3144,10 +3144,13 @@ def rrd_rows(source, tid, names, data, res):
 
 def import_rrd(a):
     """One-off: every <datadir>/<path>/<Target>[~slave].rrd into the database, up to RETENTION_DAYS back."""
+    global STEP
     if not shutil.which("rrdtool"):
         raise SystemExit("rrdtool not found: run this on the SmokePing machine (it has rrdtool), or install it")
     root = Path(a.import_rrd)
-    known = {t["id"] for t in load_config(a)["targets"]} if a.smokeping else None
+    cfg = load_config(a) if a.smokeping else None
+    STEP = cfg["step"] if cfg else STEP_ENV or STEP      # the rows are STEP apart: set before any row is read
+    known = {t["id"] for t in cfg["targets"]} if cfg else None
     db = a.db or HERE / "smoketrace.db"
     init_db(db, a.name)
     now = int(time.time())
@@ -3159,8 +3162,9 @@ def import_rrd(a):
         if known is not None and tid not in known:
             skipped += 1
             continue
-        rows = []
-        for start, end, res in ((now - RETENTION_DAYS * 86400, now - 3 * 86400, 3600), (now - 3 * 86400, now, STEP)):
+        rows, rounds = [], []
+        split = (now - 3 * 86400) // 3600 * 3600        # on an hour: the hourly rows and the STEP rows meet there
+        for start, end, res in ((now - RETENTION_DAYS * 86400, split, 3600), (split, now, STEP)):
             r = subprocess.run(["rrdtool", "fetch", str(f), "AVERAGE", "-s", str(start), "-e", str(end), "-r", str(res)],
                                capture_output=True, text=True)
             if r.returncode != 0:
@@ -3168,9 +3172,14 @@ def import_rrd(a):
                 continue
             names, data = parse_rrd_fetch(r.stdout)
             step = data[1][0] - data[0][0] if len(data) > 1 else res
-            rows += rrd_rows(src, tid, names, data, step)
+            part = rrd_rows(src, tid, names, data, step)
+            rows += part
+            # an hourly row stands for an hour of rounds: the board reads a gap of over 3 steps as "quiet", so every
+            # step inside it is a round in `rounds` too
+            rounds += [(src, row[2] + k * STEP) for row in part for k in range(max(1, step // STEP))]
         with db_open(db) as c:
             c.executemany("INSERT OR IGNORE INTO ping VALUES (?,?,?,?,?,?,?)", rows)   # smoketrace's own rounds win
+            c.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", rounds)
         done += 1
         log(f"{f.relative_to(root)}: {len(rows)} rounds as {tid} from {src}")
     log(f"imported {done} RRD files" + (f", skipped {skipped} with no target in the config" if skipped else ""))
