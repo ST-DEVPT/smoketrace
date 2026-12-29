@@ -412,6 +412,37 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
 }
 @media (pointer: coarse) { .seg button, .chip, .node, .btn, .side-foot button { min-height: 40px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* ---------- ISP evidence export: its dialog, and the printable report (hidden on screen) ---------- */
+dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
+.xform .checks { margin: 0 0 6px; }
+.xform .note { margin: 4px 0 14px; }
+.xform .fld { margin-bottom: 14px; }
+.xform .xh { margin: 20px 0 8px; font-size: 13.5px; font-weight: 600; }
+.xform textarea { display: block; width: 100%; min-height: 200px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); color: var(--ink);
+  font: 12.5px/1.5 "Plex Mono", ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+.xcard { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border: 1px solid var(--line); border-radius: 6px; }
+.xbtns { flex-wrap: wrap; row-gap: 8px; }
+#report { display: none; }
+@page { margin: 14mm 13mm; }
+@media print {
+  body.app { display: block; }
+  body > :not(#report) { display: none !important; }
+  #report { display: block; color: #171717; background: #fff; font: 10.5pt/1.4 Archivo, Helvetica, Arial, sans-serif; }
+  #report h1 { margin: 0 0 4pt; font-size: 19pt; font-weight: 500; }
+  #report h2 { margin: 14pt 0 6pt; padding-bottom: 3pt; border-bottom: .5pt solid #8a867d; font-size: 12pt; font-weight: 600; }
+  #report p { margin: 3pt 0; }
+  #report ul { margin: 4pt 0; padding-left: 16pt; }
+  #report .fig { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8pt; margin: 10pt 0; }
+  #report .fig span, #report .fig small { display: block; color: #3d3b36; font-size: 9pt; }
+  #report .fig b { display: block; font-size: 14pt; font-weight: 500; }
+  #report .chart { margin: 8pt 0; }
+  #report svg { display: block; width: 100%; height: auto; }
+  #report table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
+  #report th, #report td { padding: 3pt 5pt; text-align: left; vertical-align: top; border-bottom: .5pt solid #c7c2b6; }
+  #report th.n, #report td.n { text-align: right; font-family: "Plex Mono", monospace; }
+  #report tr { break-inside: avoid; } #report th, #report td { height: auto; white-space: normal; background: none; color: #171717; } #report thead th { position: static; color: #3d3b36; border-bottom: .5pt solid #8a867d; }
+  #report .foot { margin-top: 12pt; font-size: 8.5pt; color: #3d3b36; }
+}
 </style>
 </head>
 <body class="app">
@@ -432,6 +463,7 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
 <div class="tip" id="tip" hidden></div>
 <dialog class="tdlg" id="tdlg" aria-labelledby="tdlgT"></dialog>
 <dialog class="tdlg" id="udlg" aria-labelledby="udlgT"></dialog>
+<dialog class="tdlg" id="xdlg" aria-labelledby="xdlgT"></dialog>
 
 <script>
 "use strict";
@@ -548,6 +580,20 @@ const I18N = {
     okOf: n => `of ${n}`, medianOf: m => `median ${m}`, refresh: "Refresh now",
     searchChip: q => `Search “${q}”`, pickedChip: n => pl(n, "target picked", "targets picked"), remove: "Remove",
     offlineAt: a => `Can't reach smoketrace. The figures below are from ${a}.`,
+    xBtn: "Export", xTitle: n => `Export: ${n}`, xCard: "Card", xPng: "Download PNG", xPrint: "Print report", xCsv: "CSV of the points", xJson: "JSON of the model",
+    xPriv: "Remove private addresses and names", xPrivOn: "Private addresses, reverse names, and each site's public address and place are left out of every output.",
+    xPrivOff: "Off: this shows private addresses (10.x, 172.16.x, 192.168.x, 100.64.x and the like), their reverse names, and each site's public address and place. Share it only with people who should see them.",
+    xTicket: "Ticket or circuit number (optional)", xMdTitle: "Markdown for a ticket", xMdHint: "If copying does not work on this address, select the text and copy it with Ctrl+C.",
+    xDl: "Download Markdown", xNoTrace: "Needs a traceroute on this page first.", xHidden: "address hidden", xPrivate: "private hop",
+    xSiteN: n => `Site ${n}`, xGroupN: n => `Group ${n}`, xTarget: "Target", xSince: "Loss since", xNoLoss: "no loss", xAvgLoss: "averaged over the period", xOk: "sites OK",
+    xLossAt: (n, rest) => `Loss starts at hop ${n}${rest}`, xHop1: p => `Hop 1 loss: ${p}`,
+    xRateLimit: "Loss on one middle hop alone is ICMP rate-limiting: the hops after it lose nothing.",
+    xNoOrigin: "There is loss, but the traceroute does not show where it starts.",
+    xClean: "Nothing to report: no loss in this period, and the route reaches the target.",
+    xLimits: "ICMP can be rate-limited, and the way back can differ from the way out. These are measurements of this period, not a verdict on anyone's network.",
+    xMeasured: (n, m, s) => `Measured from ${n} of ${m} sites over ${s}.`, xMade: (z, when) => `smoketrace · ${z} · ${when}`,
+    xOthers: "How the sites see it", xFigures: "Figures", xWhat: "What was measured", xPeriod: "Period", xYes: "yes", xNo: "no",
+    xPrivState: "Private addresses removed", xHop: "Hop",
   },
   pt: {
     ok: "OK", warn: "Aviso", crit: "Crítico", down: "Em baixo", stale: "Sem dados",
@@ -647,6 +693,20 @@ const I18N = {
     okOf: n => `de ${n}`, medianOf: m => `mediana ${m}`, refresh: "Atualizar agora",
     searchChip: q => `Pesquisa “${q}”`, pickedChip: n => pl(n, "alvo escolhido", "alvos escolhidos"), remove: "Remover",
     offlineAt: a => `Sem ligação ao smoketrace. Os valores abaixo são de ${a}.`,
+    xBtn: "Exportar", xTitle: n => `Exportar: ${n}`, xCard: "Cartão", xPng: "Transferir PNG", xPrint: "Imprimir relatório", xCsv: "CSV dos pontos", xJson: "JSON do modelo",
+    xPriv: "Remover endereços e nomes privados", xPrivOn: "Endereços privados, nomes inversos e o endereço público e o sítio de cada local ficam fora de todos os resultados.",
+    xPrivOff: "Desligado: mostra endereços privados (10.x, 172.16.x, 192.168.x, 100.64.x e semelhantes), os seus nomes inversos e o endereço público e o sítio de cada local. Partilhe só com quem deve ver.",
+    xTicket: "Número do ticket ou do circuito (opcional)", xMdTitle: "Markdown para um ticket", xMdHint: "Se a cópia não funcionar neste endereço, selecione o texto e copie com Ctrl+C.",
+    xDl: "Transferir Markdown", xNoTrace: "Precisa primeiro de um traceroute nesta página.", xHidden: "endereço oculto", xPrivate: "salto privado",
+    xSiteN: n => `Local ${n}`, xGroupN: n => `Grupo ${n}`, xTarget: "Alvo", xSince: "Perda desde", xNoLoss: "sem perda", xAvgLoss: "média do período", xOk: "locais OK",
+    xLossAt: (n, rest) => `A perda começa no salto ${n}${rest}`, xHop1: p => `Perda no salto 1: ${p}`,
+    xRateLimit: "Perda só num salto do meio é limitação de ICMP: os saltos seguintes não perdem nada.",
+    xNoOrigin: "Há perda, mas o traceroute não mostra onde começa.",
+    xClean: "Nada a reportar: sem perda neste período, e a rota chega ao alvo.",
+    xLimits: "O ICMP pode ser limitado, e o caminho de volta pode diferir do de ida. São medições deste período, não um veredicto sobre a rede de ninguém.",
+    xMeasured: (n, m, s) => `Medido em ${n} de ${m} locais durante ${s}.`, xMade: (z, when) => `smoketrace · ${z} · ${when}`,
+    xOthers: "Como veem os locais", xFigures: "Números", xWhat: "O que foi medido", xPeriod: "Período", xYes: "sim", xNo: "não",
+    xPrivState: "Endereços privados retirados", xHop: "Salto",
   },
 };
 const t = (k, ...a) => { const v = I18N[LANG][k] ?? I18N.en[k] ?? k; return typeof v === "function" ? v(...a) : v; };
@@ -840,6 +900,7 @@ function route() {
   $("#tip").hidden = true;
   if ($("#tdlg").open) { TG.edit = null; $("#tdlg").close(); }
   if ($("#udlg").open) $("#udlg").close();
+  if ($("#xdlg").open) $("#xdlg").close();
   const page = { "/targets": "targets", "/sites": "sites" }[path];
   if (page) {
     if (S.id == null && !S.tpage) S.place = { y: scrollY, hm: $("#hmScroll")?.scrollTop || 0, tw: $("#tw")?.scrollTop || 0 };
@@ -1685,7 +1746,7 @@ function renderDetail() {
   const crumbs = x.group.split(" / ").map((part, i, a) => `<span>/</span><a href="#/?g=${encodeURIComponent(a.slice(0, i + 1).join(" / "))}">${esc(part)}</a>`).join("");
   $("#dhead").innerHTML = `<div><nav class="crumbs"><a href="${S.dash}" data-act="overview">${t("overview")}</a>${crumbs}</nav><h1 tabindex="-1">${esc(x.name)}</h1>
       <p class="lede"><span class="mono">${hostOf(x)}</span> · ${targetFinding(d)}</p></div>
-    <div class="head-meta">${pill(x.status)}${S.b?.editable ? `<button class="btn" data-tedit="${esc(x.id)}">${t("tEdit")}</button>` : ""}${liveHtml()}${refreshBtn()}${srcSeg()}</div>`;
+    <div class="head-meta">${pill(x.status)}${S.b?.editable ? `<button class="btn" data-tedit="${esc(x.id)}">${t("tEdit")}</button>` : ""}${xBtn()}${liveHtml()}${refreshBtn()}${srcSeg()}</div>`;
   const rangeLbl = DRANGES.find(r => r[0] === S.drange)?.[1] || "";
   const tile = (i, k, val, s, hot) => `<div class="kpi ${hot ? "hot" : ""}" ${hot ? `style="--c:var(--${hot})"` : ""}><div class="cap">${k}</div><div class="v">${val}</div><div class="s">${s}</div></div>`;
   const d2 = x.median != null && x.baseline ? x.median - x.baseline : 0;
@@ -1892,6 +1953,7 @@ function renderTrace() {
   const el = $("#trace");
   if (!el) return;
   const tr = S.trace, more = tr && !tr.error ? S.traces || [] : [];
+  const xb = $("#xbtn"); if (xb) xb.disabled = !tr?.cur;
   const head = `<div class="ph"><h2>${t("traceroute")}</h2><span class="grow"></span>
     <span class="seg" role="group" aria-label="${t("compareAria")}"><button data-vs="route" aria-pressed="${S.vs === "route"}">${t("vsRoute")}</button><button data-vs="round" aria-pressed="${S.vs === "round"}">${t("vsRound")}</button></span></div>`;
   if (!tr) { el.innerHTML = head + `<div class="empty">${t("loading")}</div>`; return; }
@@ -2007,6 +2069,381 @@ function renderRaw() {
   $("#raw").innerHTML = `<div class="tw"><table><thead><tr><th>${t("cTime")}</th><th class="num">${t("cMedian")}</th><th class="num">${t("cMin")}</th>
     <th class="num">${t("cMax")}</th><th class="num">${t("cLoss")}</th><th class="num">${t("cJitter")}</th><th>${t("route")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
+
+// ---------- ISP evidence: a card, a print report, Markdown, CSV and JSON, all made from one model ----------
+// evidenceModel copies only the fields it names. With "remove private" on, a private address, a reverse name, or a
+// site's public address and place never reach the model, so no output can show one. Switched off, they are copied.
+const XS = { snap: null, priv: true, ticket: "", M: null };
+const XD = $("#xdlg");
+XD.classList.add("xdlg");
+const RP = document.createElement("div");          // the printable report: hidden on screen, the only thing printed
+RP.id = "report"; RP.setAttribute("aria-hidden", "true"); document.body.append(RP);
+const PRINT_P = { ink: "#171717", ink2: "#3d3b36", ink3: "#5a5752", grid: "#e0dcd2", axis: "#8a867d", accent: "#1f5f7d",
+  smoke: "23, 23, 23", bars: { warn: "#8a5c00", crit: "#a84a08", down: "#8b1a10" }, routes: ["#2c6b8a", "#6d4bb0", "#1d7a5f", "#6f6b63"] };
+const STATUS_TXT = { ok: "--ok", warn: "--warn-ink", crit: "--down", down: "--down", stale: "--ink-3" };   // text colours at 4.5:1 or more
+const PRIV_NAME = /^[^.]+$|\.(local|lan|internal|home\.arpa)$/i;   // one label, or a zone that is not on the internet
+const IP4_IN = /(\d{1,3})[.-](\d{1,3})[.-](\d{1,3})[.-](\d{1,3})/g;
+
+// private: RFC 1918, shared CGNAT space, loopback and link-local; the IPv6 equivalents; and the same inside ::ffff:
+function privIp(ip) {
+  let v = String(ip).toLowerCase();
+  const dotted = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/), hexed = v.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (dotted) v = dotted[1];
+  else if (hexed) { const h = parseInt(hexed[1], 16), l = parseInt(hexed[2], 16); v = [h >> 8, h & 255, l >> 8, l & 255].join("."); }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(v)) {
+    const [a, b] = v.split(".").map(Number);
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+  }
+  if (!v.includes(":")) return false;
+  if (v === "::1" || v === "0:0:0:0:0:0:0:1") return true;
+  const first = parseInt(v.split(":")[0] || "0", 16);
+  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+}
+// a name that carries one of the site addresses, or a private one, written with dots or with dashes
+const xLeaks = (s, siteIps) => siteIps.some(ip => s.includes(ip) || s.includes(ip.replace(/\./g, "-")))
+  || [...s.matchAll(IP4_IN)].some(m => privIp(m.slice(1).join(".")));
+const xNameBad = (name, siteIps) => PRIV_NAME.test(name.replace(/\.$/, "")) || xLeaks(name, siteIps);
+function hostOk(host, siteIps) {
+  if (!host) return false;
+  if (host.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return !privIp(host) && !siteIps.includes(host);
+  return !xNameBad(host, siteIps);
+}
+const alias = (map, key, k) => { if (!map.has(k)) map.set(k, t(key, map.size + 1)); return map.get(k); };
+
+// the one model every output is made from: numbers, routes, and labels that have passed the switch
+function evidenceModel(snap, priv) {
+  const { det: d, trace: tr, traces, tgt, sources } = snap;
+  const siteIps = priv ? sources.map(s => s.ip).filter(Boolean) : [];
+  const siteMap = new Map(), groupMap = new Map();
+  const site = n => priv ? alias(siteMap, "xSiteN", n) : n;
+  sources.forEach(s => site(s.name));                             // numbered in the order the page lists them
+  const ptrMaps = [tr.ptr_names, ...traces.map(x => x.tr?.ptr_names)];
+  const hop = (h, trc) => {
+    if (!h) return null;
+    const kind = !h.ip ? "silent" : !priv ? "shown" : privIp(h.ip) ? "private" : siteIps.includes(h.ip) ? "hidden" : "public";
+    const shown = kind === "shown" || kind === "public";
+    let name = shown ? h.ptr || ptrMaps.map(m => m?.[h.ip]).find(Boolean) || null : null;   // a name goes with its address
+    if (name && priv && xNameBad(name, siteIps)) name = null;
+    const as = h.asn ? trc.asn_names?.[h.asn] : null;
+    return { ttl: h.ttl, kind, ip: shown ? h.ip : null, name, asn: h.asn || null, as: as ? asName(as) : null, loss: h.loss ?? null, avg: h.avg ?? null };
+  };
+  const T = d.target, hostPub = hostOk(T.host, siteIps);
+  const seen = tgt?.by_source || null;
+  const sitesOut = sources.map(s => ({
+    name: site(s.name),
+    status: seen ? seen[s.name] ?? null : s.name === d.source ? tgt?.status ?? null : null,
+    network: s.network || null, asn: s.asn || null, cc: s.cc || null,
+    ip: priv ? null : s.ip || null, place: priv ? null : s.place || null,
+  }));
+  const pts = d.points.map(p => { const s = p[4] || []; return [p[0], p[1], p[2], p[3], s.length ? s[0] : null, s.length ? s[s.length - 1] : null]; });
+  const nums = xs => xs.filter(v => v != null);
+  const meds = nums(pts.map(p => p[1])).sort((a, b) => a - b), losses = nums(pts.map(p => p[2]));
+  let since = null;
+  for (let i = pts.length - 1; i >= 0 && pts[i][2] > 0; i--) since = pts[i][0];   // the run of loss that runs up to now
+  const nowH = tr.cur.hops.map(h => hop(h, tr)), beforeH = tr.prev ? tr.prev.hops.map(h => hop(h, tr)) : null;
+  const origin = tr.cur.origin ?? null;
+  const loss = losses.length ? losses.reduce((a, b) => a + b, 0) / losses.length : null;
+  return {
+    v: 1, privacy: priv, made: Math.floor(Date.now() / 1000), tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    target: {
+      name: !priv || (hostPub && !xLeaks(T.name, siteIps)) ? T.name : t("xTarget"),
+      group: priv ? alias(groupMap, "xGroupN", T.group) : T.group, probe: T.probe,
+      host: !priv || hostPub ? T.host : null,
+      status: tgt?.status ?? null, median: meds.length ? meds[meds.length >> 1] : null, usual: T.baseline ?? null,
+      loss, since, lossWarn: d.loss_warn, lossCrit: d.loss_crit,
+      lossAt: loss > 0 && origin != null ? nowH.find(h => h.ttl === origin) || null : null,   // where the loss starts
+      hop1Loss: nowH.find(h => h.ttl === 1)?.loss ?? null,
+      hops: { now: nowH, before: beforeH, route: tr.cur.label, routeBefore: tr.prev?.label ?? null, at: tr.cur.ts },
+    },
+    period: { from: d.from, to: d.to, bucket: d.bucket, pings: d.pings },
+    points: pts,
+    segments: d.segments.map(s => ({ from: s.from, end: s.end, label: s.label, route: s.route, change: !!s.change })),
+    sites: sitesOut,
+  };
+}
+
+const addrOf = h => h.kind === "private" ? t("xPrivate") : h.kind === "hidden" ? t("xHidden") : h.kind === "silent" ? t("noReply") : h.ip;
+const sitesReporting = M => ({ n: M.sites.filter(s => s.status).length, ok: M.sites.filter(s => s.status === "ok").length, total: M.sites.length });
+const periodText = M => `${t("cellAt", at(M.period.from), at(M.period.to))} (${dur(M.period.to - M.period.from)})`;
+// four figures, as the card, the report and the Markdown all state them: [label, value, detail]
+function figures(M) {
+  const T = M.target, c = sitesReporting(M);
+  return [
+    [t("cMedian"), T.median == null ? "—" : msU(T.median), T.usual != null ? t("base", msU(T.usual)) : t("noBase")],
+    [t("cLoss"), pct(T.loss), t("xAvgLoss")],
+    T.since ? [t("xSince"), at(T.since), t("forDur", dur(M.period.to - T.since))] : [t("xSince"), "—", t("xNoLoss")],
+    [t("seenFrom"), `${c.ok}/${c.total}`, t("xOk")],
+  ];
+}
+// what the period shows, in plain sentences: the card and the report and the Markdown all say these
+function findings(M) {
+  const T = M.target, out = [], h = T.lossAt, now = T.hops.now, c = sitesReporting(M);
+  if (h) {
+    out.push(t("xLossAt", h.ttl, [addrOf(h), h.as, h.name].filter(Boolean).map(s => ` · ${s}`).join("")));
+    if (T.hop1Loss != null) out.push(t("xHop1", pct(T.hop1Loss)));
+  } else out.push(T.loss > 0 ? t("xNoOrigin") : t("xClean"));
+  if (now.some((x, i) => x.loss > 0 && i < now.length - 1 && now.slice(i + 1).every(y => !y.loss)))   // a middle hop alone
+    out.push(t("xRateLimit"));
+  out.push(t("xLimits"), t("xMeasured", c.n, c.total, dur(M.period.to - M.period.from)));
+  return out;
+}
+const hopCells = h => h ? [addrOf(h), h.name ?? "", h.as ?? "", pct(h.loss), msU(h.avg)] : ["", "", "", "", ""];
+// one row per hop: the route now, then the route before it at the same hop number
+function hopRows(M) {
+  const now = M.target.hops.now, before = M.target.hops.before || [];
+  return [...new Set([...now, ...before].map(h => h.ttl))].sort((a, b) => a - b).map(ttl => {
+    const a = now.find(h => h.ttl === ttl), b = before.find(h => h.ttl === ttl);
+    return { ttl, cells: [...hopCells(a), ...(b ? [addrOf(b), msU(b.avg)] : ["", ""])] };
+  });
+}
+const HOP_HEAD = () => [t("xHop"), t("tAddress"), t("tName"), "AS", t("cLoss"), t("cAvg"), `${t("before")} ${t("tAddress").toLowerCase()}`, `${t("before")} ${t("cAvg").toLowerCase()}`];
+function sitesTable(M) {
+  const head = [t("sSite"), t("status"), ...(M.privacy ? [] : [t("sIp")]), t("sNet"), t("sCountry"), ...(M.privacy ? [] : [t("sPlace")])];
+  const rows = M.sites.map(s => [s.name, s.status ? t(s.status) : "—", ...(M.privacy ? [] : [s.ip ?? "—"]), s.network ?? "—", s.cc ?? "—", ...(M.privacy ? [] : [s.place ?? "—"])]);
+  return { head, rows };
+}
+
+// ---------- the card: 1200 x 675 CSS px, drawn at 2x, in the page's own colours and fonts ----------
+function screenPalette() {
+  return { ink: cssv("--ink"), ink2: cssv("--ink-2"), ink3: cssv("--ink-3"), grid: cssv("--grid"), axis: cssv("--axis"),
+    accent: cssv("--accent"), smoke: cssv("--smoke"), line: cssv("--line"),
+    bars: { warn: cssv("--cell-warn"), crit: cssv("--cell-crit"), down: cssv("--cell-down") }, routes: [0, 1, 2, 3].map(i => cssv(routeVar(i))) };
+}
+// the geometry of the latency chart, loss and route strip, in CSS px: both the canvas and the print SVG draw it
+function chartGeom(M, W, H) {
+  const x0 = 58, x1 = W - 4, yTop = 8, ph = H - 98, yBot = yTop + ph;
+  const lossT = yBot + 8, lossH = 24, routeT = lossT + lossH + 6, routeH = 18, axisY = routeT + routeH + 14;
+  const { from, to, bucket } = M.period, span = Math.max(1, to - from), pw = x1 - x0, pts = M.points;
+  const X = ts => x0 + (ts - from) / span * pw, bw = Math.max(1, bucket / span * pw);
+  const top = Math.max(1, ...pts.flatMap(p => [p[1], p[5]]).filter(v => v != null)) * 1.1;
+  const ticks = niceTicks(top), ymax = ticks[ticks.length - 1];
+  const Y = v => yBot - Math.min(v, ymax) / ymax * ph;
+  const runs = []; let run = null, last = null;
+  for (const p of pts) {
+    if (p[1] == null) { run = null; last = null; continue; }
+    if (last != null && p[0] - last > bucket * 1.5) run = null;
+    if (!run) runs.push(run = []);
+    run.push([X(p[0]) + bw / 2, Y(p[1])]); last = p[0];
+  }
+  const smoke = pts.filter(p => p[4] != null).map(p => ({ x: X(p[0]), w: bw, y: Y(p[5]), h: Math.max(1, Y(p[4]) - Y(p[5])) }));
+  const bars = pts.filter(p => p[2] > 0).map(p => {
+    const h = Math.max(2, Math.min(p[2], 100) / 100 * lossH);
+    return { x: X(p[0]), w: bw, y: lossT + lossH - h, tone: p[2] >= 100 ? "down" : p[2] >= (M.target.lossCrit ?? Infinity) ? "crit" : "warn" };
+  });
+  const bands = M.segments.map(s => { const a = Math.max(X(s.from), x0), b = Math.min(X(s.end), x1); return { x: a, w: b - a - (b < x1 ? 2 : 0), label: s.label, route: s.route }; }).filter(s => s.w > 0);
+  const steps = [300, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
+  const step = steps.find(s => span / s <= pw / 84) || 604800, off = new Date().getTimezoneOffset() * 60, xTicks = [];
+  for (let tt = Math.ceil((from - off) / step) * step + off; tt <= to; tt += step) {
+    const dt = new Date(tt * 1000);
+    xTicks.push({ x: Math.round(X(tt)) + .5, label: step >= 86400 || (dt.getHours() === 0 && dt.getMinutes() === 0) ? fD.format(dt) : fT.format(dt) });
+  }
+  return { W, H, x0, x1, yBot, lossT, lossH, routeT, routeH, axisY, smoke, runs, bars, bands, xTicks,
+    yTicks: ticks.map(v => ({ y: Math.round(Y(v)) + .5, label: fmtTick(v) })) };
+}
+function drawCard(cv, M) {
+  const W = 1200, H = 675, dpr = 2, T = M.target, C = screenPalette();
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = cssv("--bg"); g.fillRect(0, 0, W, H);
+  const X0 = 56, XR = W - 56, CW = W - 112;
+  const F = (w, s) => `${w} ${s}px Archivo, system-ui, sans-serif`, MONO = s => `${s}px 'Plex Mono', ui-monospace, monospace`;
+  const put = (s, x, y, font, col, max, align = "left") => {
+    g.font = font; g.fillStyle = col; g.textAlign = align; g.textBaseline = "alphabetic"; g.fillText(clip(g, String(s), max), x, y);
+  };
+  const wrap = (s, max) => {                              // whole words, as many lines as the text needs
+    const out = []; let cur = "";
+    for (const w of String(s).split(" ")) { const next = cur ? `${cur} ${w}` : w; if (g.measureText(next).width <= max || !cur) cur = next; else { out.push(cur); cur = w; } }
+    if (cur) out.push(cur);
+    return out;
+  };
+  // header: the target, its group and address; the status and the period
+  const status = T.status || "stale";
+  put(T.name, X0, 78, F(500, 40), C.ink, CW - 380);
+  put([T.group, T.probe.toUpperCase(), T.host].filter(Boolean).join(" · "), X0, 112, MONO(15), C.ink2, CW - 380);
+  put(t(status), XR, 78, F(600, 24), cssv(STATUS_TXT[status] || "--ink-3"), 300, "right");
+  put(t("cellAt", at(M.period.from), at(M.period.to)), XR, 112, F(400, 16), C.ink2, 420, "right");
+  g.fillStyle = C.line; g.fillRect(X0, 132, CW, 1);
+  // four figures
+  figures(M).forEach(([label, value, sub], i) => {
+    const x = X0 + i * CW / 4;
+    put(label, x, 164, F(400, 15), C.ink2, 240);
+    put(value, x, 208, F(500, 36), C.ink, 250);
+    put(sub, x, 236, F(400, 15), C.ink3, 250);
+  });
+  // the chart, with loss under it and the route strip
+  g.save(); g.translate(X0, 252);
+  const G = chartGeom(M, CW, 262), line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
+  g.lineWidth = 1; g.font = MONO(12); g.textBaseline = "middle";
+  for (const k of G.yTicks) { g.strokeStyle = C.grid; line(G.x0, k.y, G.x1, k.y); g.fillStyle = C.ink3; g.textAlign = "right"; g.fillText(k.label, G.x0 - 8, k.y); }
+  for (const r of G.smoke) { g.fillStyle = `rgba(${C.smoke}, .12)`; g.fillRect(r.x, r.y, r.w, r.h); }
+  g.lineWidth = 2; g.lineJoin = "round"; g.strokeStyle = C.accent;
+  for (const run of G.runs) { g.beginPath(); run.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); }
+  for (const b of G.bars) { g.fillStyle = C.bars[b.tone]; g.fillRect(b.x, b.y, b.w, G.lossH - (b.y - G.lossT)); }
+  for (const s of G.bands) {
+    g.globalAlpha = .26; g.fillStyle = C.routes[Math.min(s.route, 3)]; g.fillRect(s.x, G.routeT, s.w, G.routeH); g.globalAlpha = 1;
+    g.fillRect(s.x, G.routeT, s.w, 2);
+    if (s.w >= 16) { g.fillStyle = C.ink; g.font = `600 11px 'Plex Mono', monospace`; g.textAlign = "center"; g.fillText(s.label, s.x + s.w / 2, G.routeT + G.routeH / 2 + 1); g.font = MONO(12); }
+  }
+  g.strokeStyle = C.axis; line(G.x0, G.yBot + .5, G.x1, G.yBot + .5);
+  g.fillStyle = C.ink3; g.font = MONO(11); g.textAlign = "right";
+  g.fillText(t("lossAxis"), G.x0 - 8, G.lossT + G.lossH / 2); g.fillText(t("routeAxis"), G.x0 - 8, G.routeT + G.routeH / 2);
+  g.textAlign = "center";
+  for (const k of G.xTicks) { g.strokeStyle = C.axis; line(k.x, G.routeT + G.routeH + 2, k.x, G.routeT + G.routeH + 6); g.fillText(k.label, k.x, G.axisY); }
+  g.restore();
+  // what the period shows, and how the sites see it
+  const L = findings(M), bottom = L.slice(-2);
+  let y = 546;
+  g.font = F(500, 18);
+  L.slice(0, -2).forEach((s, i) => {
+    g.font = i ? F(400, 16) : F(500, 18); g.fillStyle = i ? C.ink2 : C.ink; g.textAlign = "left";
+    for (const ln of wrap(s, 600)) { g.fillText(ln, X0, y); y += 24; }
+    y += 4;
+  });
+  const SX = X0 + 680, SW = CW - 680;
+  put(t("xOthers"), SX, 552, F(500, 15), C.ink2, SW);
+  M.sites.slice(0, 4).forEach((s, i) => {
+    const yy = 580 + i * 26;
+    put(s.name, SX, yy, F(500, 17), C.ink, SW - 150);
+    put(s.status ? t(s.status) : "—", XR, yy, F(600, 17), cssv(STATUS_TXT[s.status] || "--ink-3"), 140, "right");
+  });
+  g.font = F(400, 14); g.fillStyle = C.ink2; g.textAlign = "left";
+  let fy = 630;
+  for (const ln of wrap(bottom[0], CW)) { g.fillText(ln, X0, fy); fy += 18; }
+  put(bottom[1], X0, 664, F(400, 14), C.ink3, 700);
+  put(t("xMade", M.tz, at(M.made, fDT)), XR, 664, F(400, 14), C.ink3, 440, "right");
+}
+
+// ---------- the printable report: its own page, black on white, opened by window.print() ----------
+function svgChart(G, P) {
+  let s = `<svg viewBox="0 0 ${G.W} ${G.H}" role="img" aria-label="${esc(t("chartTitle"))}" font-family="Plex Mono, ui-monospace, monospace" font-size="11">`;
+  for (const k of G.yTicks) s += `<line x1="${G.x0}" x2="${G.x1}" y1="${k.y}" y2="${k.y}" stroke="${P.grid}"/><text x="${G.x0 - 8}" y="${k.y}" text-anchor="end" dominant-baseline="middle" fill="${P.ink3}">${esc(k.label)}</text>`;
+  for (const r of G.smoke) s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="rgba(${P.smoke}, .12)"/>`;
+  for (const run of G.runs) s += `<polyline points="${run.map(p => p.join(",")).join(" ")}" fill="none" stroke="${P.accent}" stroke-width="2" stroke-linejoin="round"/>`;
+  for (const b of G.bars) s += `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${G.lossH - (b.y - G.lossT)}" fill="${P.bars[b.tone]}"/>`;
+  for (const r of G.bands) {
+    const col = P.routes[Math.min(r.route, 3)];
+    s += `<rect x="${r.x}" y="${G.routeT}" width="${r.w}" height="${G.routeH}" fill="${col}" fill-opacity=".26"/><rect x="${r.x}" y="${G.routeT}" width="${r.w}" height="2" fill="${col}"/>`;
+    if (r.w >= 16) s += `<text x="${r.x + r.w / 2}" y="${G.routeT + G.routeH / 2}" text-anchor="middle" dominant-baseline="middle" font-weight="600" fill="${P.ink}">${esc(r.label)}</text>`;
+  }
+  s += `<line x1="${G.x0}" x2="${G.x1}" y1="${G.yBot + .5}" y2="${G.yBot + .5}" stroke="${P.axis}"/>`;
+  for (const k of G.xTicks) s += `<text x="${k.x}" y="${G.axisY}" text-anchor="middle" dominant-baseline="middle" fill="${P.ink3}">${esc(k.label)}</text>`;
+  return s + "</svg>";
+}
+function reportHtml(M, ticket) {
+  const T = M.target, P = PRINT_P, G = chartGeom(M, 680, 240), e = esc;
+  const tbl = (head, rows, numCols = []) => `<table><thead><tr>${head.map((h, i) => `<th${numCols.includes(i) ? ' class="n"' : ""}>${e(h)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${numCols.includes(i) ? ' class="n"' : ""}>${e(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const sites = sitesTable(M);
+  return `<h1>${e(t("xTitle", T.name))}</h1>
+    <p>${e([T.group, T.probe.toUpperCase(), T.host].filter(Boolean).join(" · "))}</p>
+    <p>${e(t("xPeriod"))}: ${e(periodText(M))}${ticket ? ` · <b>${e(t("xTicket"))}:</b> ${e(ticket)}` : ""}</p>
+    <div class="fig">${figures(M).map(([k, v, s]) => `<div><span>${e(k)}</span><b>${e(v)}</b><small>${e(s)}</small></div>`).join("")}</div>
+    <div class="chart">${svgChart(G, P)}</div>
+    <h2>${e(t("route"))}</h2>
+    ${tbl(HOP_HEAD(), hopRows(M).map(r => [r.ttl, ...r.cells]), [0, 4, 5, 7])}
+    <h2>${e(t("sitesNav"))}</h2>
+    ${tbl(sites.head, sites.rows)}
+    <h2>${e(t("xWhat"))}</h2>
+    <ul>${findings(M).map(s => `<li>${e(s)}</li>`).join("")}</ul>
+    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))} · ${e(M.privacy ? t("xPrivOn") : t("xPrivOff"))}</p>`;
+}
+
+// ---------- text for a ticket, and the data as files ----------
+const mdCell = s => String(s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+const mdTable = (head, rows) => [`| ${head.map(mdCell).join(" | ")} |`, `|${head.map(() => " --- ").join("|")}|`,
+  ...rows.map(r => `| ${r.map(mdCell).join(" | ")} |`)].join("\n");
+function mdText(M, ticket) {
+  const sites = sitesTable(M), hops = hopRows(M);
+  return [`# ${t("xTitle", M.target.name)}`, "",
+    `- ${t("xPeriod")}: ${periodText(M)}`, ...(ticket ? [`- ${t("xTicket")}: ${ticket}`] : []),
+    `- ${t("xPrivState")}: ${M.privacy ? t("xYes") : t("xNo")}`, "",
+    `## ${t("xFigures")}`, "", ...figures(M).map(([k, v, s]) => `- ${k}: ${v} (${s})`), "",
+    `## ${t("route")}`, "", mdTable(HOP_HEAD(), hops.map(r => [r.ttl, ...r.cells])), "",
+    `## ${t("sitesNav")}`, "", mdTable(sites.head, sites.rows), "",
+    `## ${t("xWhat")}`, "", ...findings(M).map(s => `- ${s}`), "",
+    `_${t("xMade", M.tz, at(M.made, fDT))}_`, ""].join("\n");
+}
+function csvText(M) {
+  const cell = v => v == null ? "" : +(+v).toFixed(2);
+  const routeAt = ts => [...M.segments].reverse().find(s => s.from <= ts)?.label ?? "";
+  return ["time_utc,median_ms,min_ms,max_ms,loss_pct,jitter_ms,route",
+    ...M.points.map(p => [new Date(p[0] * 1000).toISOString(), cell(p[1]), cell(p[4]), cell(p[5]), cell(p[2]), cell(p[3]), `"${routeAt(p[0])}"`].join(","))].join("\n") + "\n";
+}
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "target";
+const xName = ext => `smoketrace-${slug(XS.M.target.name)}-${new Date().toISOString().slice(0, 16).replace("T", "-").replace(":", "")}.${ext}`;
+function xSave(blob, name) {
+  const url = URL.createObjectURL(blob), a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+async function xCopy() {
+  const ta = $("#xmd"), msg = $("#xcopied");
+  try { await navigator.clipboard.writeText(ta.value); msg.textContent = t("uCopied"); return; }
+  catch { /* plain http on a LAN: the clipboard API is not there, so the text is selected for Ctrl+C */ }
+  ta.focus(); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  msg.textContent = ok ? t("uCopied") : t("xMdHint");
+}
+
+// ---------- the dialog: its data is copied when it opens, so the 60 s refresh does not change what it shows ----------
+function xBtn() {
+  return `<button class="btn" type="button" data-x="open" id="xbtn" ${S.trace?.cur ? "" : `disabled title="${t("xNoTrace")}"`}>${t("xBtn")}</button>`;
+}
+function xRefresh() {
+  const M = XS.M = evidenceModel(XS.snap, XS.priv);
+  XD.querySelector("#xdlgT").textContent = t("xTitle", M.target.name);
+  drawCard($("#xcard"), M);
+  $("#xmd").value = mdText(M, XS.ticket);
+  $("#xnote").textContent = M.privacy ? t("xPrivOn") : t("xPrivOff");
+  $("#xnote").classList.toggle("bad", !M.privacy);
+}
+function openExport() {
+  const d = S.det, tr = S.trace;
+  if (!d || !tr?.cur) return;
+  XS.snap = structuredClone({ det: d, trace: tr, traces: S.traces || [], tgt: byId().get(S.id) || null, sources: S.b?.sources || [] });
+  XS.priv = true; XS.ticket = "";
+  XD.innerHTML = `<div class="tform xform">
+    <h2 id="xdlgT" tabindex="-1"></h2>
+    <label class="checks"><input type="checkbox" id="xpriv" checked><span>${t("xPriv")}</span></label>
+    <p class="note" id="xnote" role="note"></p>
+    <label class="fld"><span>${t("xTicket")}</span><input id="xticket" autocomplete="off" maxlength="60"></label>
+    <canvas id="xcard" class="xcard" role="img" aria-label="${t("xCard")}"></canvas>
+    <div class="factions xbtns">
+      <button class="btn primary" type="button" data-x="png">${t("xPng")}</button>
+      <button class="btn" type="button" data-x="print">${t("xPrint")}</button>
+      <button class="btn" type="button" data-x="csv">${t("xCsv")}</button>
+      <button class="btn" type="button" data-x="json">${t("xJson")}</button></div>
+    <h3 class="xh">${t("xMdTitle")}</h3>
+    <textarea id="xmd" readonly aria-label="${t("xMdTitle")}" spellcheck="false"></textarea>
+    <div class="factions xbtns">
+      <button class="btn" type="button" data-x="copy">${t("uCopy")}</button>
+      <button class="btn" type="button" data-x="md">${t("xDl")}</button>
+      <span class="grow"></span>
+      <button class="btn" type="button" data-x="close">${t("uClose")}</button></div>
+    <p class="hint" id="xcopied" role="status"></p></div>`;
+  if (!XD.open) XD.showModal();
+  xRefresh();
+  $("#xdlgT").focus();
+}
+XD.addEventListener("change", e => { if (e.target.id === "xpriv") { XS.priv = e.target.checked; xRefresh(); } });
+XD.addEventListener("input", e => { if (e.target.id === "xticket") { XS.ticket = e.target.value.trim(); $("#xmd").value = mdText(XS.M, XS.ticket); } });
+XD.addEventListener("click", e => { if (e.target === XD) XD.close(); });     // the backdrop
+XD.addEventListener("close", () => { RP.innerHTML = ""; $("#xbtn")?.focus({ preventScroll: true }); });   // focus back on the button
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-x]");
+  if (!b) return;
+  const k = b.dataset.x;
+  if (k === "open") { if (!b.disabled) openExport(); }
+  else if (k === "png") $("#xcard").toBlob(bl => xSave(bl, xName("png")));
+  else if (k === "print") { RP.innerHTML = reportHtml(XS.M, XS.ticket); window.print(); }
+  else if (k === "csv") xSave(new Blob([csvText(XS.M)], { type: "text/csv" }), xName("csv"));
+  else if (k === "json") xSave(new Blob([JSON.stringify(XS.M, null, 2)], { type: "application/json" }), xName("json"));
+  else if (k === "md") xSave(new Blob([$("#xmd").value], { type: "text/markdown" }), xName("md"));
+  else if (k === "copy") xCopy();
+  else if (k === "close") XD.close();
+});
 
 // ---------- events ----------
 // the button shows the choice at once; the data follows when it arrives
