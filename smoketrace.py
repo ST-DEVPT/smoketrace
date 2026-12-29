@@ -3325,7 +3325,7 @@ class Handler(BaseHTTPRequestHandler):
         why, info, last = editable_why(), site_info(db, self.sources), last_rounds(db)
         kind = lambda s: "local" if s == self.sources[0] else "pull" if self.agents.get(s, {}).get("url") else "push"
         return {"editable": why is None, "why": why, "asn": ASN_LOOKUP, "now": int(time.time()), "step": STEP,
-                "version": VERSION, "sites": [{"name": s, "kind": kind(s), "url": self.agents.get(s, {}).get("url"),
+                "version": VERSION, "public_url": PUBLIC_URL, "sites": [{"name": s, "kind": kind(s), "url": self.agents.get(s, {}).get("url"),
                            "last_ts": last.get(s), "runs": VERSION if s == self.sources[0] else AGENT_VERSIONS.get(s),
                            "targets": sum(s in probers(t, self.sources) for t in self.targets), **info[s]}
                           for s in self.sources]}
