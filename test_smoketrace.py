@@ -938,6 +938,25 @@ def test_partial_traces_of_one_route_are_no_change():
             assert len(segs) == 1 and known[0] == ["s0", "a1", "a2"]
 
 
+# verifier 4B: fping exit 4 and a missing fping leave a gap, never a loss; tcp targets need host:port
+def test_fping_exit_4_and_a_missing_fping_are_gaps_and_tcp_needs_a_port():
+    real_run = st.run
+    try:
+        st.run = lambda cmd, timeout: subprocess.CompletedProcess(cmd, 4, "", "fping: can't create socket\n")
+        pings, traces = st.probe_round([st.make_target("a", "g", "A", "10.9.9.9")], 0, st.real_ping, lambda t, ts: {})
+        assert pings is None and not any(traces.values())   # a gap: no latency for the round, never 100 % loss
+        st.run = lambda cmd, timeout: (_ for _ in ()).throw(FileNotFoundError(2, "fping"))
+        pings, _ = st.probe_round([st.make_target("a", "g", "A", "10.9.9.9")], 0, st.real_ping, lambda t, ts: {})
+        assert pings is None
+    finally:
+        st.run = real_run
+    assert st.parse_host("tcp://[2001:db8::1]:8080") == {"host": "2001:db8::1", "probe": "tcp", "port": 8080}
+    for bad in ("tcp://[::1]", "tcp://host:notaport", "tcp://host:0"):   # no usable port: refused by make_target
+        with contextlib.suppress(ValueError):
+            st.make_target("x", "g", "x", **st.parse_host(bad))
+            raise AssertionError(bad)
+
+
 def test_old_database_is_upgraded():
     with tempfile.TemporaryDirectory() as d:
         db = Path(d, "old.db")
