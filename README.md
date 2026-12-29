@@ -140,9 +140,9 @@ docker compose up -d
 **3. Open** `http://127.0.0.1:8099` on this computer, sign in, and go to **Targets** → **Add target**. The example
 targets report after about a minute; a target you add joins the next round.
 
-The compose file binds the page to `127.0.0.1`, so only this computer can reach it. To open it to your network, change
-`BIND: 127.0.0.1` to `BIND: 0.0.0.0` in `docker-compose.yml`, restart, and keep the password. Push agents and
-Prometheus need that. For the internet, put the page behind HTTPS first ([below](#behind-https)).
+The compose file binds the page to `127.0.0.1`, so only this computer can reach it. To open it to your network, add
+`BIND=0.0.0.0` to `.env`, run `docker compose up -d` again, and keep the password. Push agents and Prometheus need
+that. For the internet, put the page behind HTTPS first ([below](#behind-https)).
 
 The short version of the file is:
 
@@ -159,7 +159,7 @@ services:
       TZ: Europe/Lisbon
       NAME: home                       # what the page calls this server
       PASSWORD: ${PASSWORD:?put PASSWORD in a file named .env}
-      BIND: 127.0.0.1                  # this computer only
+      BIND: ${BIND:-127.0.0.1}         # this computer only, unless .env says BIND=0.0.0.0
     read_only: true
     cap_drop: [ALL]
     cap_add: [NET_RAW]                 # fping and mtr need raw ICMP, nothing else
@@ -179,7 +179,17 @@ through an updater you already run ([below](#updates)).
 > address, and the Targets and Sites pages stay read-only. The sample value `change-me` stops the server at start.
 > See [SECURITY.md](SECURITY.md).
 
-<!-- 3B --> <!-- install.sh goes here, with its one-line install; docs/nas.md is linked here for the NAS systems -->
+**Without Docker**, on Debian or Ubuntu, [`install.sh`](install.sh) sets smoketrace up as a systemd service. It
+installs `fping` and `mtr-tiny`, asks for a password (or makes one), and keeps your settings when you run it again to
+update:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/install.sh
+sudo sh install.sh
+```
+
+**On a NAS, in Portainer or in a Proxmox container**, see [docs/nas.md](docs/nas.md). We have not tested those systems
+ourselves.
 
 ## Add targets
 
@@ -202,6 +212,10 @@ first change. Coming from SmokePing? smoketrace can [read its config as it is](d
 
 An agent is the same image at another place (another office, a VPS, a friend's house). It has no config of its
 own: the server tells it what to probe.
+
+The quickest way is **Sites** → **Add site** (signed in): give the site a name, and the page writes the `AGENTS` entry
+for the server and the command, the compose file or the `install.sh` line for the site, with a new random token in
+them. The token is made in your browser and shown once; the server does not keep it. By hand, it is three steps:
 
 **1. Make a token** (any long random string, at least 16 characters):
 
@@ -247,8 +261,6 @@ reach the server but the server can reach the agent, turn it around: on the agen
 round. A server that redirects is not followed by an agent, because the token would go with it; put the address the
 server really answers on in `SERVER`.
 
-<!-- 3B --> <!-- the Add site button and its snippet are described here -->
-
 ## Alerts
 
 Add any of these to the server's `environment:` and restart:
@@ -276,7 +288,15 @@ status events also carry `previous`, the status before.
 
 `ALERT_ROUTES: "0"` keeps route changes out of the alerts (useful where load-balanced paths take turns).
 
-<!-- 3A --> <!-- the evidence export (PNG, Markdown, print of an ISP evidence card) goes here -->
+## Evidence for your provider
+
+**Export** on a target's page puts what was measured in a form you can send: a picture (PNG), a report to print or save
+as PDF, Markdown for a ticket, and the numbers as CSV and JSON. It holds the latency and loss over the period, the hop
+where loss starts, the route now and before, and how your other sites see the same target.
+
+Private addresses and their names, and each site's public address, place and note, are left out unless you switch that
+off. The words say what was measured, and its limits: ICMP can be rate-limited, and the way back can differ from the
+way out.
 
 ## Prometheus and Grafana
 

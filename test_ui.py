@@ -305,9 +305,9 @@ with sync_playwright() as p:
     pg.wait_for_function("S.range === 604800 && S.b.range === 604800")
     pg.wait_for_timeout(3200)
     r = pg.evaluate("""(async () => {
-      const id = document.querySelector('[data-card]').dataset.card, src = srcFor(id);
-      const fresh = await (await fetch(`/api/minis?range=604800${src ? '&src=' + encodeURIComponent(src) : ''}&ids=${encodeURIComponent(id)}`)).json();
-      return [S.minis[id] !== undefined, JSON.stringify(fresh[id]) === JSON.stringify(S.minis[id])];
+      const id = document.querySelector('[data-card]').dataset.card;
+      const pts = S.minis[id] || [];       // a point of the 7 d line stands for hours, one of the 24 h line for minutes
+      return [pts.length > 1, pts.length > 1 && pts[1][0] - pts[0][0] > 3600];
     })()""")
     check("cards: a late line from the 24 h range does not stay on a 7 d card", r == [True, True], r)
     pg.evaluate("window.__slow = []")

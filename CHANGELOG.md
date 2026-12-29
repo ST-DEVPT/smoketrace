@@ -28,6 +28,19 @@ Agents may stay on their version: a 0.17 agent keeps pushing or being pulled. Up
 backlog is sent as compact JSON, and its first round waits for its first targets. The clock and database changes
 are on the server and apply to every agent, old or new.
 
+**New**
+
+- **Evidence for your provider.** *Export* on a target's page makes a picture, a report to print, Markdown for a
+  ticket, CSV and JSON from what was measured. Private addresses and each site's own address, place and note are left
+  out unless you switch that off.
+- **Add site.** The Sites page writes everything a new agent needs, with a random token made in the browser and shown
+  once.
+- **`install.sh`** sets up the server or an agent as a systemd service on Debian and Ubuntu, and updates it.
+- **The first chart comes sooner.** A new collector stores its first pings before the traceroutes end, and the example
+  targets watch this machine's own gateway instead of `192.168.1.1`.
+- A Portainer template, a guide for NAS systems ([docs/nas.md](docs/nas.md)) and `docker-compose.bridge.yml` for
+  looking around on macOS and Windows.
+
 **Fixed, most serious first**
 
 - **Sign-out works.** It is a form that posts to the server, and the session is refused from then on, also after a
@@ -69,12 +82,15 @@ are on the server and apply to every agent, old or new.
   messages in Portuguese. The server's own validation messages are still in English.
 - **Boards read in chunks.** Boards, the overview and `/metrics` read the database a hundred targets at a time, so
   `all` with many sites sends far fewer queries. A stopped site's metrics keep only its status and last round.
+- **Agents with a wrong clock.** An agent on this version whose clock is a round or more off has its rounds moved to the
+  right time, and the log says by how much. A clock that once ran ahead no longer stops a pulled agent's rounds, and a
+  round the server could not store is fetched again.
 - **Grafana** shows *No data* when smoketrace is silent, not `0`.
 - **systemd.** Settings written as `Environment=` lines in the unit now take effect. Before, the unit's own flags
   overrode them, so `DB`, `PORT`, `BIND` and `TARGETS` set that way were ignored; the shipped unit now uses
   `Environment=` lines only. Secrets go in `/etc/smoketrace.env`, read by root only.
-- **Import from SmokePing (RRD).** Rows are imported at SmokePing's step and fill rounds for hourly rows, so the
-  board shows no gap.
+- **Import from SmokePing (RRD).** History is imported at SmokePing's own step, and the board no longer shows gaps in
+  it.
 
 ## [0.17.0] - 2026-12-27
 

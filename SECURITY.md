@@ -80,7 +80,8 @@ This is the complete list. Nothing else is sent anywhere.
 
 1. **Probes**: pings, TCP connections, DNS queries and traceroutes to the addresses in your targets, from the server
    and from every agent. On first start the example targets are Cloudflare, Google and Quad9 (`1.1.1.1`,
-   `8.8.8.8`, `9.9.9.9`), and a router at `192.168.1.1`.
+   `8.8.8.8`, `9.9.9.9`), and this machine's default gateway when that is a private
+   address.
 2. **Name resolution** for targets written as names, through the server's resolver.
 3. **Public address** (ASN on): once an hour, each server and agent asks Google's name server
    (`o-o.myaddr.l.google.com`, one DNS question) for the address it is seen from.

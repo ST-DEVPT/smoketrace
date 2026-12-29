@@ -17,7 +17,7 @@
 #
 # Every other option is in docker-compose.yml and the README; they all work here too.
 # A MariaDB you already run: leave out the mariadb service and point DB at it.
-# BIND is 127.0.0.1 here too: the page answers on this computer only. Set it to 0.0.0.0 to open it to your network.
+# BIND is 127.0.0.1 here too: the page answers on this computer only. BIND=0.0.0.0 in .env opens it to your network.
 
 services:
   smoketrace:
@@ -35,7 +35,7 @@ services:
     environment:
       TZ: ${TZ:-UTC}              # the time zone for the logs (set it in .env, e.g. TZ=Europe/Lisbon)
       PASSWORD: ${PASSWORD:?put PASSWORD in a file named .env next to this one}   # the sign-in for the page and its API
-      BIND: 127.0.0.1             # this computer only; 0.0.0.0 to open the page to the network
+      BIND: ${BIND:-127.0.0.1}    # this computer only; BIND=0.0.0.0 in .env opens the page to the network
       NAME: home
       DB: mariadb://smoketrace@127.0.0.1:3306/smoketrace     # the mariadb service below, on this host's loopback
       DB_PASSWORD: ${DB_PASSWORD:?put DB_PASSWORD in a file named .env next to this one}
