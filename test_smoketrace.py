@@ -1073,9 +1073,10 @@ def test_sign_in_and_metrics():
             srv.server_close()
 
 
-def fake_pull_agent(rounds, asks, go=None, sent=False):
+def fake_pull_agent(rounds, asks, go=None, ahead=None):
     """A pull-mode agent that keeps `rounds` and answers the ones the server has not acknowledged, 24 at most. It
-    records the ack each request carried; `go` holds its first answer until set; `sent` adds its clock to the answer."""
+    records the ack each request carried; `go` holds its first answer until set; `ahead` (seconds) makes its clock run
+    that far fast and says so in its answer, as new agents do."""
     class Agent(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -1084,8 +1085,8 @@ def fake_pull_agent(rounds, asks, go=None, sent=False):
                 go.wait(5)
             rounds[:] = [r for r in rounds if r["ts"] > body["ack"]]
             answer = {"rounds": rounds[:24], "ip": None, "version": "0.17.0"}
-            if sent:
-                answer["sent"] = int(time.time())
+            if ahead is not None:
+                answer["sent"] = int(time.time()) + ahead
             out = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1234,6 +1235,84 @@ def test_a_clock_that_ran_ahead_and_was_corrected_loses_no_rounds():
             st.every_round = orig
             st.Handler.agents.pop("office", None)
             st.PULL_ACK.clear()
+
+
+def test_a_pushing_agent_with_its_clock_ahead_has_its_rounds_moved_back_and_is_said_so_once():
+    """A new agent sends "sent" (its own time) with each push. A clock an hour fast moves its rounds back by whole
+    steps, to their true times, and the log says so once for that agent."""
+    import contextlib
+    import io
+    import re
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        try:
+            now, fast, buf = int(time.time()) // st.STEP * st.STEP, 3600, io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                for k in (0, 1):
+                    call(url + "/api/agent/push", {"ts": now + fast + k * 300, "pings": {"t": [5.0]}, "traces": {},
+                                                   "sent": int(time.time()) + fast})
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='porto' AND target='t' ORDER BY ts").fetchall()
+            assert [r[0] for r in rows] == [now, now + 300], rows
+            said = re.findall(r"porto's clock is ([-+]\d+) s", buf.getvalue())
+            assert len(said) == 1 and 3599 <= abs(int(said[0])) <= 3601, buf.getvalue()
+        finally:
+            st.CLOCK_TOLD.clear()
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_pulled_agent_with_its_clock_ahead_is_acknowledged_by_its_own_time():
+    """A pulled agent's answer says its clock too: its rounds are moved back by the same whole steps, and the ack is
+    the round's own time, which is the one the agent still holds."""
+    import contextlib
+    import io
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now = int(time.time()) // st.STEP * st.STEP
+        asks, agent_srv, rounds = [], None, [{"ts": now + 3600, "pings": {"t": [4.0]}, "traces": {}}]
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks, ahead=3600))
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                st.pull_agent(db, "office", {"token": TOKEN, "url": agent_url})
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='office' AND target='t'").fetchall()
+            assert rows == [(now,)], rows
+            assert asks == [0] and st.PULL_ACK["office"] == now + 3600, (asks, st.PULL_ACK)
+        finally:
+            st.PULL_ACK.clear()
+            st.CLOCK_TOLD.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_an_older_agent_refused_for_its_time_is_told_how_far_its_clock_is():
+    """An agent that sends no "sent" is refused as before, and the 400 answer and the log say how many seconds its
+    round is ahead of, or behind, this server's clock."""
+    import contextlib
+    import io
+    import re
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now, buf = int(time.time()), io.StringIO()
+        try:
+            for ts, word in ((now + 3600, "ahead"), (now - 40 * 86400, "behind")):
+                with contextlib.redirect_stderr(buf):
+                    try:
+                        call(url + "/api/agent/push", {"ts": ts, "pings": {"t": [5.0]}, "traces": {}})
+                        raise AssertionError("accepted")
+                    except urllib.error.HTTPError as e:
+                        answer = e.read().decode()
+                        assert e.code == 400, e.code
+                m = re.search(r"round time is (\d+) s (ahead|behind)", answer)
+                assert m and m.group(2) == word, answer
+                assert abs(int(m.group(1)) - abs(ts - now)) <= 1, answer
+            assert "rejected a round from porto: round time is" in buf.getvalue(), buf.getvalue()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 def test_outbound_never_follows_a_redirect():

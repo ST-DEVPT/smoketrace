@@ -1317,14 +1317,37 @@ def clean_hops(hops):
     return out
 
 
-def clean_round(p, ids, now):
+CLOCK_TOLD = set()     # agents told, once each, that their clock is off
+
+
+def clock_skew(p, now, name):
+    """Whole steps an agent's clock is off, from the "sent" that new agents add to a push or a pull answer: its
+    rounds move by that many steps. Under a step is not a wrong clock (a late round keeps its time), and an old agent
+    sends no "sent", so its rounds keep their own times."""
+    sent = sane_ts(p.get("sent"))
+    off = now - sent if sent is not None else 0
+    if abs(off) < STEP:
+        return 0
+    skew = round(off / STEP) * STEP
+    if name not in CLOCK_TOLD:
+        CLOCK_TOLD.add(name)
+        log(f"{name}'s clock is {off:+d} s off this server's; its rounds are moved by {skew:+d} s")
+    return skew
+
+
+def clean_round(p, ids, now, name=""):
     """Validate an agent's round and rebuild it from known fields only. -> (ts, pings or None, traces, dropped).
     Only a round that is wrong as a whole is refused (ValueError). A target the agent is no longer given (edited
     out between its fetch and its push) or one target's bad figures drop that part alone, named in `dropped`:
     one refused round used to stop an agent's every round after it."""
     if not isinstance(p, dict):
         raise ValueError("round must be an object")
-    ts = _int(p.get("ts"), now - RETENTION_DAYS * 86400 + 1, now + STEP) // STEP * STEP
+    raw = _int(p.get("ts"), 0, 2 ** 40)
+    ts = raw + clock_skew(p, now, name)
+    if not now - RETENTION_DAYS * 86400 + 1 <= ts <= now + STEP:
+        d = raw - now       # the agent's own time, as the 400 answer and the log say it: how far off its clock is
+        raise ValueError(f"round time is {abs(d)} s {'ahead of' if d > 0 else 'behind'} this server's clock")
+    ts = ts // STEP * STEP
     if not isinstance(p.get("pings") if p.get("pings") is not None else {}, dict):
         raise ValueError("pings must be an object")
     if not isinstance(p.get("traces") or {}, dict):
@@ -1758,7 +1781,7 @@ def run_agent(server, token, ping_fn, trace_fn):
             backlog.append({"ts": ts, "pings": pings, "traces": traces, "ip": my_ip()})     # "ip": 0.13
         while backlog:
             try:
-                call("/api/agent/push", backlog[0])
+                call("/api/agent/push", {**backlog[0], "sent": int(time.time())})
             except urllib.error.HTTPError as e:
                 why = e.read(4000).decode("utf-8", "replace")
                 if not refused(e.code, why):     # a wrong token, a server in trouble, a proxy: keep it for later
@@ -1809,7 +1832,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
                     rounds = list(state["backlog"])[:PULL_BATCH]
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 return self.reply(400, json.dumps({"error": str(e)}).encode())
-            self.reply(200, json.dumps({"rounds": rounds, "ip": state["ip"], "version": VERSION},
+            self.reply(200, json.dumps({"rounds": rounds, "ip": state["ip"], "version": VERSION, "sent": int(time.time())},
                                        separators=(",", ":")).encode())
 
         def reply(self, code, body):
@@ -1903,12 +1926,13 @@ def pull_rounds(path, name, agent):
         note_site(path, name, site_ip(got.get("ip")))
         AGENT_VERSIONS[name] = got.get("version") if VERSION_RE.fullmatch(str(got.get("version"))) else None
         ids, batch, stored = {t["id"] for t in mine}, 0, True
+        sent = sane_ts(got.get("sent"))              # the agent's clock when it answered: new agents only
         for r in rounds if isinstance(rounds, list) else []:
             # every round the agent sent is acknowledged, the bad ones too (they would be refused again), but
             # never one from the future: that one is kept out of the ack and kept unacknowledged
             raw = sane_ts(r.get("ts")) if isinstance(r, dict) else None
             try:
-                ts, pings, traces, dropped = clean_round(r, ids, now)
+                ts, pings, traces, dropped = clean_round({**r, "sent": sent} if sent is not None else r, ids, now, name)
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 log(f"rejected a round from {name}: {e}")
             else:
@@ -1924,7 +1948,7 @@ def pull_rounds(path, name, agent):
             if raw is not None:
                 batch = max(batch, raw)
         # the ack is this answer's own rounds only; ahead of now + STEP it is sent once more, never kept
-        cap = now + STEP
+        cap = (now if sent is None else sent) + STEP      # the ack is in the agent's own time
         ack = batch
         remember_ack(path, name, batch if batch <= cap else 0)
         if not stored or (len(rounds) < PULL_BATCH and batch <= cap):
@@ -2890,7 +2914,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, b'{"error":"bad token"}', "application/json")
         now = int(time.time())
         try:
-            ts, pings, traces, dropped = clean_round(json.loads(body), {t["id"] for t in targets_for(name)}, now)
+            ts, pings, traces, dropped = clean_round(json.loads(body), {t["id"] for t in targets_for(name)}, now, name)
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             log(f"rejected a round from {name}: {e}")
             return self.send(400, json.dumps({"error": f"bad round: {e}"}).encode(), "application/json")
