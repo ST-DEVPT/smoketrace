@@ -282,6 +282,49 @@ def test_fping_that_cannot_run_is_a_gap_not_down():
         st.PINGS = st.DEFAULT_PINGS
 
 
+def test_ipv6_hosts_fping6_and_round_trips():
+    assert st.HOST_RE.fullmatch("::1") and st.HOST_RE.fullmatch("::ffff:1.2.3.4") and st.HOST_RE.fullmatch("a" * 253)
+    assert not st.HOST_RE.fullmatch("a" * 254) and not st.HOST_RE.fullmatch("-x")
+    assert st.parse_host("[::1]") == {"host": "::1", "probe": "icmp"}
+    assert st.parse_host("dns://[2001:db8::1]/x.org") == {"host": "2001:db8::1", "probe": "dns", "lookup": "x.org"}
+    assert st.parse_host("icmp6://dual.example") == {"host": "dual.example", "probe": "icmp", "family": 6}
+    for t in (target("a", "::1"), target("b", "2606:4700::1111", probe="tcp", port=443),
+              target("c", "dual.example", family=6), target("d", "2001:db8::1", probe="dns", lookup="x.org")):
+        back = st.parse_host(st.address(t))
+        assert (back["host"], back.get("family")) == (t["host"], t.get("family")), (t, back)
+    try:
+        st.target_from({"group": "g", "name": "n", "address": "tcp://2001:db8::1"}, "g-n")
+    except ValueError as e:
+        assert str(e).startswith("address:"), e
+    else:
+        raise AssertionError("an unbracketed IPv6 address in tcp:// was saved")
+    assert st.target_from({"group": "g", "name": "n", "address": "tcp://2001:db8::1"}, "g-n", strict=False)["port"] == 1
+    lines = "*** Targets ***\nprobe = FPing\n+ Dual\nhost = dual.example\n++ Six\nprobe = FPing6\nhost = six.example\n" \
+            "+ V4\nhost = 10.0.0.1\n"
+    fam = {t["id"]: t["family"] for t in st.smokeping_targets(st.parse_smokeping(lines.splitlines()))}
+    assert fam == {"dual-six": 6, "dual": None, "v4": None}, fam     # FPing6 is IPv6 only; the rest say nothing
+    real_fping, real_run, real_ping_all = st.fping, st.run, st.PINGS
+    calls, cmds = [], []
+    try:
+        st.fping = lambda hosts, family=None: calls.append((family, hosts)) or {}
+        st.real_ping([target("v4", "10.0.0.9"), target("v6", "2001:db8::1", family=6)], 0)
+        assert sorted(calls, key=lambda c: c[0] or 0) == [(None, ["10.0.0.9"]), (6, ["2001:db8::1"])], calls
+        st.fping = real_fping
+        st.run = lambda cmd, timeout: cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", "")
+        st.fping(["::1"], 6)
+        assert cmds[-1][1] == "-6" and cmds[-1][-2:] == ["--", "::1"], cmds[-1]
+        st.fping(["10.0.0.1"])
+        assert "-6" not in cmds[-1]
+    finally:
+        st.fping, st.run, st.PINGS = real_fping, real_run, real_ping_all
+    m6 = st.mtr_command(target("m", "dual.example", family=6))
+    assert "-6" in m6 and m6[-2:] == ["--", "dual.example"], m6
+    assert "-6" not in st.mtr_command(target("n", "10.0.0.9"))
+    assert st.agent_view(target("v", "::1")) == {"id": "v", "host": "::1", "probe": "icmp", "port": None, "lookup": None}
+    assert st.agent_view(target("w", "dual.example", family=6))["family"] == 6
+    assert st.agent_targets([st.agent_view(target("w", "dual.example", family=6))])[0]["family"] == 6
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)

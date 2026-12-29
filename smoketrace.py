@@ -71,8 +71,9 @@ ALERT_ROUNDS = 2            # a new status or route must hold this many rounds b
 SESSION_DAYS = 30
 PROBES = ("icmp", "tcp", "dns")
 STATUS_CODE = {"ok": 0, "warn": 1, "crit": 2, "down": 3, "stale": 4}
-HOST_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*")   # no leading "-": a host must never parse as a probe option
-NAME_RE = re.compile(r"(?!all$)[A-Za-z0-9][A-Za-z0-9_-]{0,31}")   # site names: as written, case kept; `all` is the board of every site
+# no leading "-": a host must never parse as a probe option; IPv6 literals start with ":" or a digit
+HOST_RE = re.compile(r"[A-Za-z0-9_:][A-Za-z0-9_.:-]{0,252}")
+NAME_RE = re.compile(r"(?!all$)[A-Za-z0-9][A-Za-z0-9_-]{0,31}")   # site names, case kept; `all` is every site's board
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,199}")
 LOOKUP_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}")
 IP_RE = re.compile(r"[0-9A-Fa-f.:]{2,45}")
@@ -108,10 +109,12 @@ def target_id(group, name):
 
 
 def make_target(tid, group, name, host, probe="icmp", port=None, lookup=None, slaves=None, master=True,
-                loss_warn=None, loss_crit=None, latency_warn=None):
-    """slaves None: every agent probes it; master: the server's own probe does too. Thresholds None: the defaults."""
+                loss_warn=None, loss_crit=None, latency_warn=None, family=None):
+    """slaves None: every agent probes it; master: the server's own probe does too. Thresholds None: the defaults.
+    family 6: an ICMP target measured over IPv6 (FPing6); None: whatever the system picks."""
     t = {"id": tid, "group": group, "name": name, "host": host, "probe": probe, "port": port, "lookup": lookup,
-         "slaves": slaves, "master": master, "loss_warn": loss_warn, "loss_crit": loss_crit, "latency_warn": latency_warn}
+         "slaves": slaves, "master": master, "loss_warn": loss_warn, "loss_crit": loss_crit, "latency_warn": latency_warn,
+         "family": family}
     check_target(t)
     return t
 
@@ -124,6 +127,8 @@ def check_target(t):
         raise ValueError(f"invalid host {t.get('host')!r}")
     if t.get("probe") not in PROBES:
         raise ValueError(f"unknown probe {t.get('probe')!r}")
+    if t.get("family") not in (None, 6) or (t.get("family") and t["probe"] != "icmp"):
+        raise ValueError(f"bad family {t.get('family')!r}")
     if t["probe"] == "tcp" and not (type(t.get("port")) is int and 1 <= t["port"] <= 65535):
         raise ValueError(f"bad TCP port {t.get('port')!r}")
     if t["probe"] == "dns" and not (isinstance(t.get("lookup"), str) and LOOKUP_RE.fullmatch(t["lookup"])):
@@ -140,15 +145,18 @@ def duration(value, name):
 
 
 def parse_host(value):
-    """`host`, `tcp://host:port` or `dns://server/name` -> probe fields."""
+    """`host`, `icmp6://host` (IPv6 only), `tcp://host:port` or `dns://server/name` -> probe fields. IPv6 literals
+    may be in [brackets]; the bracket-less form is only for ICMP and DNS, where no port follows."""
     v = value.strip()
     if v.startswith("tcp://"):
         host, _, port = v[6:].rpartition(":")
         return {"host": host.strip("[]"), "probe": "tcp", "port": int(port) if port.isdecimal() else None}
     if v.startswith("dns://"):
         host, _, name = v[6:].partition("/")
-        return {"host": host, "probe": "dns", "lookup": name or "example.com"}
-    return {"host": v, "probe": "icmp"}
+        return {"host": host.strip("[]"), "probe": "dns", "lookup": name or "example.com"}
+    if v.startswith("icmp6://"):
+        return {"host": v[8:].strip("[]"), "probe": "icmp", "family": 6}
+    return {"host": v.strip("[]"), "probe": "icmp"}
 
 
 def load_targets(path):
@@ -178,10 +186,12 @@ def load_targets(path):
 
 
 def address(t):
-    """A target's address as it is written: host, tcp://host:port or dns://server/name."""
+    """A target's address as it is written: host, icmp6://host, tcp://host:port or dns://server/name."""
     if t["probe"] == "tcp":
         return f"tcp://{'[' + t['host'] + ']' if ':' in t['host'] else t['host']}:{t['port']}"
-    return f"dns://{t['host']}/{t['lookup']}" if t["probe"] == "dns" else t["host"]
+    if t["probe"] == "dns":
+        return f"dns://{t['host']}/{t['lookup']}"
+    return f"icmp6://{t['host']}" if t.get("family") == 6 else t["host"]
 
 
 EDITABLE = ("group", "name", "address", "slaves", "master", "loss_warn", "loss_crit", "latency_warn")
@@ -207,8 +217,11 @@ def target_from(d, tid, strict=True):
             limits[k] = float(v)
         else:
             raise ValueError(f"{k}: a number" + (" from 0 to 100" if k != "latency_warn" else " of ms"))
+    addr = str(d.get("address") or "")
+    if strict and re.match(r"tcp://[^\[\]/]*:[^\[\]/]*:", addr):   # tcp://2001:db8::1 would read as port 1
+        raise ValueError("address: an IPv6 address in tcp:// goes in brackets, tcp://[2001:db8::1]:443")
     try:
-        return make_target(tid, group, name, **parse_host(str(d.get("address") or "")), slaves=slaves,
+        return make_target(tid, group, name, **parse_host(addr), slaves=slaves,
                            master=d.get("master", True) is not False, **limits)
     except ValueError as e:
         raise ValueError(f"address: {e}")
@@ -295,7 +308,7 @@ INHERITED = ("probe", "slaves", "nomasterpoll", "port", "lookup", "loss_warn", "
 
 
 SECTION_FILES = ("General", "Database", "Probes", "Slaves", "Targets")   # split layouts (Debian, linuxserver)
-SMOKEPING_ROOTS = ("/etc/smokeping", "/config", "/usr/local/etc/smokeping", "/opt/smokeping")   # where includes may live
+SMOKEPING_ROOTS = ("/etc/smokeping", "/config", "/usr/local/etc/smokeping", "/opt/smokeping")   # includes may live here
 
 
 def locate(path, base):
@@ -463,6 +476,7 @@ def smokeping_targets(secs):
                             lookup=(inherit.get("lookup") or pattrs.get("lookup") or "example.com") if kind == "dns" else None,
                             slaves=[x for x in inherit.get("slaves", "").split() if NAME_RE.fullmatch(x)],
                             master=inherit.get("nomasterpoll", "no").lower() not in ("yes", "true", "1"),
+                            family=6 if kind_name == "FPing6" else None,
                             loss_warn=num("loss_warn"), loss_crit=num("loss_crit"), latency_warn=num("latency_warn"))
         except ValueError as e:
             skipped.append(f"{where} ({e})")
@@ -606,10 +620,11 @@ def fping_timeout(n_hosts):
     return min(max(PINGS * 3 + 30, n_hosts * PINGS * 0.015 + 30), max(STEP - 10, PINGS * 3 + 30))
 
 
-def fping(hosts):
-    # Same flags as SmokePing's FPing probe; one fping call covers every ICMP target.
+def fping(hosts, family=None):
+    # Same flags as SmokePing's FPing probe; one fping call covers every ICMP target of one family (-6: IPv6 only).
     hosts = sorted(set(hosts))
-    r = run(["fping", "-C", str(PINGS), "-q", "-B1", "-r1", "-i10", "--", *hosts], fping_timeout(len(hosts)))
+    r = run(["fping", *(["-6"] if family == 6 else []), "-C", str(PINGS), "-q", "-B1", "-r1", "-i10", "--", *hosts],
+            fping_timeout(len(hosts)))
     out = parse_fping(r.stderr)
     # 0: all answered; 1: some host did not answer; 2: some name did not resolve (both still print their rows).
     # Anything else, or 1 with no rows, is fping failing to run (no raw socket, no network): not "down".
@@ -670,18 +685,22 @@ def dns_ping(t):
 def real_ping(targets, _ts):
     """{target id: rtts}: one fping for every ICMP target, TCP connects and DNS queries in threads."""
     icmp = [t for t in targets if t["probe"] == "icmp"]
-    out = {}
+    out, failed = {}, None
     with ThreadPoolExecutor(max_workers=16) as pool:
         futs = {t["id"]: pool.submit(tcp_ping if t["probe"] == "tcp" else dns_ping, t)
                 for t in targets if t["probe"] != "icmp"}
-        if icmp:
+        for family in (None, 6):           # one fping per address family: FPing6 must not be measured over IPv4
+            group = [t for t in icmp if (t.get("family") == 6) == (family == 6)]
+            if not group:
+                continue
             try:
-                by_host = fping([t["host"] for t in icmp])
-                out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in icmp})
+                by_host = fping([t["host"] for t in group], family)
+                out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in group})
             except RuntimeError as e:      # the TCP and DNS numbers of this round still count
                 log(f"fping failed: {e}")
-                if not futs:
-                    raise
+                failed = e
+        if failed and not futs and not out:
+            raise failed
         for tid, f in futs.items():
             try:
                 out[tid] = f.result()
@@ -705,7 +724,7 @@ def parse_mtr(text):
 
 
 def mtr_command(t):
-    cmd = ["mtr", "--json", "-n", "-c", str(MTR_CYCLES)]
+    cmd = ["mtr", "--json", "-n", "-c", str(MTR_CYCLES), *(["-6"] if t.get("family") == 6 else [])]
     if ASN_LOOKUP:
         cmd.append("-z")                     # the AS of every hop (asks origin.asn.cymru.com over DNS)
     if t["probe"] == "tcp":
@@ -1262,8 +1281,9 @@ def clean_round(p, ids, now):
 
 
 def agent_view(t):
-    """What an agent needs to know about a target."""
-    return {k: t[k] for k in ("id", "host", "probe", "port", "lookup")}
+    """What an agent needs to know about a target. An agent that predates `family` ignores it and probes over IPv4."""
+    view = {k: t[k] for k in ("id", "host", "probe", "port", "lookup")}
+    return {**view, "family": 6} if t.get("family") == 6 else view
 
 
 def agent_targets(got):
@@ -2934,7 +2954,8 @@ def apply_config(a, cfg, seen=None):
     global STEP, PINGS
     STEP, PINGS = cfg["step"], cfg["pings"]
     Handler.targets, Handler.agents, Handler.sources = cfg["targets"], cfg["agents"], [a.name, *cfg["agents"]]
-    CONFIG.update(files=cfg["files"], stamp=seen or stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"], args=a)
+    CONFIG.update(files=cfg["files"], stamp=seen or stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"],
+                  args=a)
     BOARD_CACHE.clear()
 
 
