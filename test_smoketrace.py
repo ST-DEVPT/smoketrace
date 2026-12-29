@@ -359,6 +359,44 @@ def test_dns_queries_keep_their_deadline_and_check_names():
         dns.close()
 
 
+def test_run_survives_bad_bytes_and_escaped_helpers():
+    r = st.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'ok \\x81')"], 20)
+    assert r.returncode == 0 and r.stdout.startswith("ok"), r             # one bad byte is not a lost round
+    if os.name != "posix":
+        return
+    start = time.monotonic()
+    try:                                                                    # a helper keeps the pipe open after the kill
+        st.run(["sh", "-c", "setsid sleep 30 & echo started"], 1)
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        raise AssertionError("a run that outlived its timeout returned normally")
+    assert time.monotonic() - start < 15, "run waited on the pipe of an escaped helper"
+
+
+def test_lossy_keeps_its_state_through_a_failed_round():
+    lossy = st.Lossy()
+    lossy.update({"a": [None, 1.0]})
+    assert lossy.fresh == {"a"}
+    lossy.update(None)                                                       # fping failed: no numbers, no change
+    assert lossy.fresh == set() and lossy.before == {"a"}
+    lossy.update({"a": [None]})
+    assert lossy.fresh == set()                                              # still lossy: not newly lossy
+    lossy.update({"a": [1.0]})
+    lossy.update({"a": [None]})
+    assert lossy.fresh == {"a"}                                              # back and lossy again: fresh
+
+
+def test_trace_turns_cover_every_target_when_rounds_skip_steps():
+    many = [target(f"t{i:03d}", f"10.0.{i // 250}.{i % 250}") for i in range(555)]
+    room = st.trace_capacity()
+    k = math.ceil(555 / (room * 3 // 4))
+    seen = {t["id"] for r in range(k) for t in st.trace_plan(many, 1_000_200 + r * 2 * st.STEP, turn=r)}
+    assert len(seen) == 555, len(seen)                  # every turn in turn: the step number is not used
+    ts = 1_000_200
+    assert len({t["id"] for t in st.trace_plan(many, ts, turn=0)}) < 555
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)

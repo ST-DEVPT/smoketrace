@@ -24,6 +24,7 @@ import functools
 import hashlib
 import hmac
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -603,15 +604,19 @@ def run(cmd, timeout):
     """subprocess.run in a process group of its own: a timeout kills the whole group, so mtr's helpers
     (mtr-packet, the child that looks up AS numbers) go with it instead of piling up until no process or thread
     can start. Every process is waited for here; tini, PID 1 in the image, reaps whatever escapes."""
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as p:
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                          start_new_session=True) as p:
         try:
             out, err = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(p.pid, signal.SIGKILL) if hasattr(os, "killpg") else p.kill()   # Windows: no groups
-            except ProcessLookupError:
+            except OSError:                  # already gone (ProcessLookupError), or not ours to signal
                 pass
-            p.communicate()
+            try:                             # an escaped helper may hold the pipe open: do not wait for it for ever
+                p.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
             raise
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
@@ -784,16 +789,17 @@ def trace_rounds():
     return max(1, round(TRACE_STEP / STEP)) if TRACE_STEP else 1
 
 
-def trace_plan(targets, ts, lossy=()):
+def trace_plan(targets, ts, lossy=(), turn=None):
     """The targets traced this round: all of them when they fit and TRACE_STEP asks for no fewer, else each in
     turn every k rounds, plus (in the room left) those that started losing packets in the last round, where a
-    traceroute says the most."""
+    traceroute says the most. `turn` counts rounds; the default is the step's number, which skips a slot
+    whenever a round takes two steps (every second round then traces the same half of the targets)."""
     room = trace_capacity()
     k = max(trace_rounds(), math.ceil(len(targets) / max(1, room * 3 // 4)) if len(targets) > room else 1)
     if k == 1:
         return targets
     ordered = sorted(targets, key=lambda t: t["id"])
-    plan = ordered[ts // STEP % k::k]
+    plan = ordered[(ts // STEP if turn is None else turn) % k::k]
     ids = {t["id"] for t in plan}
     return plan + [t for t in ordered if t["id"] in lossy and t["id"] not in ids][:room - len(plan)]
 
@@ -810,15 +816,20 @@ class Lossy:
         self.before, self.fresh = set(), set()
 
     def update(self, pings):
+        """A round without numbers (None) changes nothing: its targets keep the state they had."""
+        pings = pings or {}
         now = lost(pings)
-        self.fresh, self.before = now - self.before, now
+        self.fresh, self.before = now - self.before, (self.before - set(pings)) | now
 
 
-def probe_round(targets, ts, ping_fn, trace_fn, lossy=()):
+ROUNDS = itertools.count()     # ponytail: one count for every collector in the process; per-collector counts need the callers changed
+
+
+def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None):
     """Latency and traceroutes go out together, so both describe the same minutes; with many targets only
     some are traced each round (trace_plan). -> ({target id: rtts} or None when the latency probe itself
     failed, {target id: hops})"""
-    traced = trace_plan(targets, ts, lossy)
+    traced = trace_plan(targets, ts, lossy, next(ROUNDS) if turn is None else turn)
     with ThreadPoolExecutor(max_workers=trace_workers(len(traced))) as pool:
         futs = {t["id"]: pool.submit(trace_fn, t, ts) for t in traced}
         try:
