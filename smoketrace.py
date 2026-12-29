@@ -2002,6 +2002,7 @@ def trace_detail(db, src, tid, ts, vs):
 # ---------- the dashboard ----------
 
 SEVERITY = {"ok": 0, "warn": 1, "crit": 2, "down": 3}
+STATUS = {v: k for k, v in SEVERITY.items()}
 BOARD_BUCKET = {6 * 3600: 300, 86400: 900, 7 * 86400: 7200}      # heatmap cell per range: 72, 96, 84 cells
 BOARD_CACHE = {}            # (source or "all", range) -> (computed at, data version, board, its JSON)
 EDIT_LOCK = threading.Lock()
@@ -2304,9 +2305,9 @@ WORDS = {"ok": "OK", "warn": "warning", "crit": "critical", "down": "down", "sta
 class Alerter:
     """Status and route changes, held for ALERT_ROUNDS rounds before they are sent: Discord, ntfy, any webhook."""
 
-    def __init__(self, discord=None, ntfy=None, webhook=None, routes=True):
-        self.discord, self.ntfy, self.webhook, self.routes = discord, ntfy, webhook, routes
-        self.state, self.silent, self.lock = {}, {}, threading.Lock()
+    def __init__(self, discord=None, ntfy=None, webhook=None, routes=True, cooldown=900):
+        self.discord, self.ntfy, self.webhook, self.routes, self.cooldown = discord, ntfy, webhook, routes, cooldown
+        self.state, self.lock = {}, threading.Lock()
 
     def enabled(self):
         return bool(self.discord or self.ntfy or self.webhook)
@@ -2327,36 +2328,56 @@ class Alerter:
                          (src, t["id"])).fetchone()
         tts, hops = (row[0], json.loads(row[1])) if row else (None, [])
         key = (src, t["id"])
-        k = self.state.get(key)
-        if k is None:       # first look after a start: remember, do not alert
-            self.state[key] = {"status": s["status"], "pend": None, "n": 0, "hops": hops, "phops": None, "pn": 0,
-                               "tts": tts}
-            return
-        st = s["status"]
-        if st != "stale":   # a silent source is one alert for the source, not one per target
-            if st == k["status"]:
-                k["pend"], k["n"] = None, 0
+        k = self.state.get(key) or self.load(db, src, t["id"])
+        # the last ALERT_ROUNDS stored rounds decide: checking the same round twice changes nothing
+        sev = [SEVERITY[status_fn(t, s["baseline"])(m, loss)] for m, loss in db.execute(
+            "SELECT median, loss FROM ping WHERE source=? AND target=? ORDER BY ts DESC LIMIT ?",
+            (src, t["id"], ALERT_ROUNDS)).fetchall()]
+        if s["status"] != "stale" and len(sev) == ALERT_ROUNDS:   # a silent source is one alert for the source, not per target
+            if k is None:       # first look after a start, or after an upgrade: remember, do not alert
+                k = {"status": STATUS[sev[0]], "at": now, "hops": hops, "tts": None, "phops": None, "pn": 0, "rat": 0}
             else:
-                k["n"] = k["n"] + 1 if k["pend"] == st else 1
-                k["pend"] = st
-                if k["n"] >= ALERT_ROUNDS:
-                    old, k["status"], k["pend"], k["n"] = k["status"], st, None, 0
-                    self.send(self.status_event(db, src, t, s, old, hops, now))
-        if tts == k["tts"]:                 # not traced this round (many targets take turns): nothing new
+                known = SEVERITY[k["status"]]
+                new = min(sev) if min(sev) > known else max(sev) if max(sev) < known else known
+                # a change held by the cooldown is sent later if it still differs; down and its recovery never wait
+                if new != known and ("down" in (k["status"], STATUS[new]) or now - k["at"] >= self.cooldown):
+                    self.send(self.status_event(db, src, t, {**s, "status": STATUS[new]}, k["status"], hops, now))
+                    k["status"], k["at"] = STATUS[new], now
+        if k is None:
             return
-        k["tts"] = tts
-        p = path_of(hops)
-        if not path_of(k["hops"]):          # no route known yet: this one is the reference
-            k["hops"] = hops
-        elif self.routes and p:
-            if same_path(path_of(k["hops"]), p):
-                k["phops"], k["pn"] = None, 0
-            else:
-                same_new = k["phops"] is not None and same_path(path_of(k["phops"]), p)
-                k["pn"], k["phops"] = (k["pn"] + 1 if same_new else 1), hops
-                if k["pn"] >= ALERT_ROUNDS:
-                    old, k["hops"], k["phops"], k["pn"] = k["hops"], hops, None, 0
-                    self.send(self.route_event(db, src, t, old, hops))
+        self.state[key] = k
+        if tts != k["tts"]:                 # not traced this round (many targets take turns): nothing new
+            k["tts"] = tts
+            p, ref = path_of(hops), path_of(k["hops"])
+            if not ref:                     # no route known yet: this one is the reference
+                k["hops"] = hops
+            elif self.routes and p:
+                if same_route(ref, p):
+                    k["phops"], k["pn"] = None, 0
+                    if fuller(ref, p):
+                        k["hops"] = hops
+                else:
+                    same_new = k["phops"] is not None and same_route(path_of(k["phops"]), p)
+                    k["pn"] = k["pn"] + 1 if same_new else 1
+                    if not same_new or fuller(path_of(k["phops"]), p):
+                        k["phops"] = hops
+                    if k["pn"] >= ALERT_ROUNDS and now - k["rat"] >= self.cooldown:
+                        self.send(self.route_event(db, src, t, k["hops"], k["phops"]))
+                        k["hops"], k["phops"], k["pn"], k["rat"] = k["phops"], None, 0, now
+        self.save(db, src, t["id"], k)
+
+    @staticmethod
+    def load(db, src, tid):
+        """The state a previous run saved for a target, or None when there is none yet."""
+        row = db.execute("SELECT status, at, hops FROM alert_state WHERE source=? AND target=?", (src, tid)).fetchone()
+        if row is None:
+            return None
+        return {"status": row[0], "at": row[1], "hops": json.loads(row[2]), "tts": None, "phops": None, "pn": 0, "rat": 0}
+
+    @staticmethod
+    def save(db, src, tid, k):
+        db.execute("INSERT OR REPLACE INTO alert_state (source, target, status, at, hops) VALUES (?,?,?,?,?)",
+                   (src, tid, k["status"], k["at"], json.dumps(k["hops"])))
 
     def sources(self, path, now):
         """Agents that stopped (or started again) sending rounds."""
@@ -2364,15 +2385,18 @@ class Alerter:
             return
         with db_open(path) as db:
             last = last_rounds(db)
-        for name in Handler.sources[1:]:
-            quiet = last.get(name) is None or now - last[name] > 3 * STEP
-            was = self.silent.setdefault(name, quiet)
-            if quiet != was:
-                self.silent[name] = quiet
-                self.send({"kind": "source", "level": "silent" if quiet else "ok", "source": name, "target": None,
-                           "title": f"Agent {name} stopped sending rounds" if quiet else f"Agent {name} is back",
-                           "lines": [f"Last round {datetime.fromtimestamp(last[name]).strftime('%d/%m %H:%M')}"]
-                                    if last.get(name) else [], "url": PUBLIC_URL})
+            for name in Handler.sources[1:]:
+                quiet = last.get(name) is None or now - last[name] > 3 * STEP
+                level = "silent" if quiet else "ok"
+                row = db.execute("SELECT status FROM alert_state WHERE source=? AND target=''", (name,)).fetchone()
+                if row and row[0] != level:
+                    self.send({"kind": "source", "level": level, "source": name, "target": None,
+                               "title": f"Agent {name} stopped sending rounds" if quiet else f"Agent {name} is back",
+                               "lines": [f"Last round {datetime.fromtimestamp(last[name]).strftime('%d/%m %H:%M')}"]
+                                        if last.get(name) else [], "url": PUBLIC_URL})
+                if not row or row[0] != level:      # the first look is remembered, not alerted
+                    db.execute("INSERT OR REPLACE INTO alert_state (source, target, status, at, hops) VALUES (?,'',?,?,'[]')",
+                               (name, level, now))
 
     def hop_text(self, db, h):
         name = h.get("asn") and (db.execute("SELECT name FROM asn WHERE asn=?", (h["asn"],)).fetchone() or [None])[0]
@@ -3330,7 +3354,8 @@ def main():
         TRACE_STEP = duration(env("TRACE_STEP"), "TRACE_STEP")
         if not 60 <= TRACE_STEP <= 86400:
             raise SystemExit(f"TRACE_STEP={env('TRACE_STEP')}: from 60 s to 24 h")
-    ALERTS = Alerter(env("DISCORD_WEBHOOK"), env("NTFY_URL"), env("WEBHOOK_URL"), routes=env("ALERT_ROUTES", "1") != "0")
+    ALERTS = Alerter(env("DISCORD_WEBHOOK"), env("NTFY_URL"), env("WEBHOOK_URL"), routes=env("ALERT_ROUTES", "1") != "0",
+                     cooldown=duration(env("ALERT_COOLDOWN", "15m"), "ALERT_COOLDOWN"))
     if a.import_rrd:
         return import_rrd(a)
     if a.copy_from:
