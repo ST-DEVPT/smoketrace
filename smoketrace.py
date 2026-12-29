@@ -69,6 +69,7 @@ RANGES = (3 * 3600, 86400, 7 * 86400, RETENTION_DAYS * 86400)
 AGENT_BACKLOG = 288         # rounds an agent keeps while the server is unreachable (one day)
 PULL_BATCH = 24             # rounds per pull; the server pulls again while an agent has more
 MAX_PUSH = 8 << 20          # bytes per pushed round (a round is about 1 MB; 8 MB leaves room for a long trace)
+ALERT_QUEUE = 200            # alerts waiting for their channels; when full, the oldest one that is not "down" goes
 ALERT_ROUNDS = 2            # a new status or route must hold this many rounds before it is alerted
 SESSION_DAYS = 30
 PROBES = ("icmp", "tcp", "dns")
@@ -2308,6 +2309,7 @@ class Alerter:
     def __init__(self, discord=None, ntfy=None, webhook=None, routes=True, cooldown=900):
         self.discord, self.ntfy, self.webhook, self.routes, self.cooldown = discord, ntfy, webhook, routes, cooldown
         self.state, self.lock = {}, threading.Lock()
+        self.queue, self.cond, self.worker = deque(), threading.Condition(), None   # one worker sends them, in order
 
     def enabled(self):
         return bool(self.discord or self.ntfy or self.webhook)
@@ -2437,7 +2439,28 @@ class Alerter:
     def send(self, ev):
         ev = {**ev, "ts": int(time.time())}
         log(f"alert: {ev['title']} (from {ev['source']})")
-        threading.Thread(target=self.deliver, args=(ev,), daemon=True).start()
+        with self.cond:
+            if len(self.queue) >= ALERT_QUEUE:      # a channel that is down must not grow memory: the oldest non-down goes
+                i = next((i for i, e in enumerate(self.queue) if e["level"] != "down"), None)
+                if i is None and ev["level"] != "down":
+                    log(f"alert queue full: {ev['title']} dropped")
+                    return
+                i = 0 if i is None else i
+                log(f"alert queue full: {self.queue[i]['title']} dropped")
+                del self.queue[i]
+            self.queue.append(ev)
+            if self.worker is None:
+                self.worker = threading.Thread(target=self.run, daemon=True)
+                self.worker.start()
+            self.cond.notify()
+
+    def run(self):
+        while True:
+            with self.cond:
+                while not self.queue:
+                    self.cond.wait()
+                ev = self.queue.popleft()
+            self.deliver(ev)
 
     def deliver(self, ev):
         for name in ("discord", "ntfy", "webhook"):
@@ -2449,13 +2472,27 @@ class Alerter:
 
     @staticmethod
     def post(url, data, headers):
-        req = urllib.request.Request(url, data=data, headers={"User-Agent": "smoketrace", **headers})
-        OPENER.open(req, timeout=10).close()
+        """One POST; a 429 or a 5xx is tried again up to 3 times, after Retry-After (at most 60 s, 5 s if none)."""
+        for attempt in range(3):
+            req = urllib.request.Request(url, data=data, headers={"User-Agent": "smoketrace", **headers})
+            try:
+                OPENER.open(req, timeout=10).close()
+                return
+            except urllib.error.HTTPError as e:
+                if (e.code != 429 and e.code < 500) or attempt == 2:
+                    raise
+                try:
+                    wait = float(e.headers.get("Retry-After") or 5)
+                except ValueError:          # an HTTP date: not worth parsing here
+                    wait = 5.0
+                time.sleep(min(max(wait, 0), 60))
 
     def to_discord(self, ev):
         color = LEVEL[ev["level"]][0]
-        embed = {"title": ev["title"], "description": "\n".join(ev["lines"]), "color": color,
-                 "footer": {"text": f"smoketrace · seen from {ev['source']}"},
+        title, footer = ev["title"][:256], f"smoketrace · seen from {ev['source']}"[:2048]
+        # Discord allows 6000 characters across title, description and footer together
+        description = "\n".join(ev["lines"])[:min(4096, 6000 - len(title) - len(footer))]
+        embed = {"title": title, "description": description, "color": color, "footer": {"text": footer},
                  "timestamp": datetime.fromtimestamp(ev["ts"], timezone.utc).isoformat()}
         if ev.get("url"):
             embed["url"] = ev["url"]
@@ -2469,7 +2506,7 @@ class Alerter:
                    "Priority": str(prio), "Tags": tag}
         if ev.get("url"):
             headers["Click"] = ev["url"]
-        self.post(self.ntfy, "\n".join(ev["lines"]).encode(), headers)
+        self.post(self.ntfy, "\n".join(ev["lines"]).encode()[:4000].decode("utf-8", "ignore").encode(), headers)
 
     def to_webhook(self, ev):
         self.post(self.webhook, json.dumps(ev).encode(), {"Content-Type": "application/json"})

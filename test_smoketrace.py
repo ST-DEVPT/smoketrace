@@ -2260,6 +2260,75 @@ def test_status_event_blames_no_hop_when_the_round_lost_no_ping():
             assert "Real loss starts at hop 2 (198.51.100.1)" in lossy["lines"], lossy["lines"]
 
 
+def test_alert_queue_keeps_the_down_and_retries_a_429_once():
+    got, limit = [], {"on": False}
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
+            if self.path == "/hook" and limit["on"]:
+                limit["on"] = False
+                self.send_response(429)          # the next hook post: rate limited, asked to wait 0 s
+                self.send_header("Retry-After", "0")
+                self.end_headers()
+                return
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    def ev(level, n):
+        return {"kind": "status", "level": level, "previous": "ok", "source": "local", "target": "t",
+                "title": f"event {n}", "lines": ["x" * 5000], "url": None}
+
+    def wait_for(n):
+        for _ in range(400):
+            if len(got) >= n:
+                break
+            time.sleep(0.05)
+        time.sleep(0.1)
+
+    sink, base = serve(Sink)
+    try:
+        # 300 events while the worker is held: the queue keeps 200, the down survives, the oldest warns go
+        alerts = st.Alerter(webhook=base + "/hook", cooldown=0)
+        with alerts.cond:
+            alerts.send(ev("down", "down"))
+            for n in range(299):
+                alerts.send(ev("warn", n))
+        wait_for(200)
+        titles = [json.loads(b)["title"] for p, b in got if p == "/hook"]
+        assert len(titles) == 200, len(titles)
+        assert "event down" in titles and titles[-1] == "event 298" and "event 0" not in titles
+        got.clear()
+        limit["on"] = True
+        # a 429 with Retry-After is tried again; a channel that is down does not stop the others
+        alerts = st.Alerter(discord="http://127.0.0.1:9/discord", ntfy=base + "/ntfy", webhook=base + "/hook",
+                            cooldown=0)
+        alerts.send(ev("crit", "once"))
+        wait_for(3)
+        assert [p for p, _ in got] == ["/ntfy", "/hook", "/hook"], [p for p, _ in got]   # discord is down; the rest go on
+        assert json.loads(got[1][1])["title"] == json.loads(got[2][1])["title"] == "event once"
+        # Discord's limits: title 256, 6000 characters in all; ntfy's body 4000 bytes, cut on a character
+        sent_to = []
+        saved_post = st.Alerter.__dict__["post"]
+        st.Alerter.post = staticmethod(lambda url, data, headers: sent_to.append((url, data)))
+        try:
+            big = {"title": "T" * 400, "lines": ["é" * 3000, "y" * 3000], "level": "crit", "source": "local", "url": None,
+                   "ts": 0}
+            alerts.to_discord(big)
+            alerts.to_ntfy({**big, "lines": ["é" * 3000]})
+        finally:
+            st.Alerter.post = saved_post
+        embed = json.loads(sent_to[0][1])["embeds"][0]
+        assert len(embed["title"]) == 256 and len(embed["description"]) + len(embed["title"]) + len(embed["footer"]["text"]) <= 6000
+        assert len(sent_to[1][1]) <= 4000 and sent_to[1][1].decode("utf-8")       # whole characters only
+    finally:
+        sink.shutdown()
+        sink.server_close()
+
+
 # ---------- the dashboard ----------
 
 def test_board_minis_compare_and_gzip():
