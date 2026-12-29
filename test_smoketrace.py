@@ -1470,6 +1470,24 @@ def test_board_reads_in_bulk():
             st.BOARD_CACHE.clear()
 
 
+def test_metrics_of_a_stopped_site_have_only_status_and_last_round():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "metrics.db")
+        st.init_db(db, "local")
+        now = int(time.time()) // st.STEP * st.STEP
+        old, new = target("old"), target("new")
+        st.store(db, *st.round_rows("local", now - 3600, {"old": [10.0, 12.0], "new": [10.0]}, {}), now - 3600)
+        st.store(db, *st.round_rows("local", now, {"new": [11.0]}, {}), now)
+        with st.db_open(db) as c:
+            text = st.metrics(c, ["local"], [old, new], now)
+        lines = text.splitlines()
+        assert any(l.startswith('smoketrace_status{target="old",') and l.endswith(" 4") for l in lines)    # stale: 4
+        assert any(l.startswith('smoketrace_last_round_timestamp_seconds{target="old",') for l in lines)
+        for frozen in ("median_seconds", "loss_ratio", "jitter_seconds", "route_changes_24h"):
+            assert f'smoketrace_{frozen}{{target="old",' not in text, frozen
+        assert 'smoketrace_median_seconds{target="new",' in text                   # a live site keeps its figures
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
