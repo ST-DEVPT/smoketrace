@@ -1336,6 +1336,78 @@ def test_a_pulled_batch_checks_alerts_after_each_round():
             agent_srv.server_close()
 
 
+def test_backlogs_hold_each_round_as_the_bytes_it_is_sent_as():
+    """Both backlogs keep a round as compact JSON bytes. A push sends them with the clock spliced in, and a pull
+    answer joins them: the wire bytes contain the round exactly as stored, never a second encoding of it."""
+    seen = []
+
+    class Server(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.reply(200, json.dumps({"step": 300, "pings": 20, "targets": [{"id": "t", "host": "10.0.0.9",
+                                                                            "probe": "icmp"}]}).encode())
+
+        def do_POST(self):
+            seen.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.reply(200, b'{"ok":true}')
+
+        def reply(self, code, body):
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+    srv, url = serve(Server)
+    ticks, saved = [], (st.every_round, st.STEP, st.PINGS, st.TRACE_STEP)
+    st.every_round = lambda fn: ticks.append(fn)
+    try:
+        st.run_agent(url, TOKEN, lambda targets, ts: {t["id"]: [1.0] * 20 for t in targets},
+                     lambda t, ts: [hop(1, "10.0.0.9")])
+        ticks[0](600)
+        doc = json.loads(seen[0])
+        assert doc["ts"] == 600 and isinstance(doc["sent"], int) and doc["traces"]["t"][0]["ip"] == "10.0.0.9"
+        plain = json.dumps({k: v for k, v in doc.items() if k != "sent"}, separators=(",", ":")).encode()
+        assert seen[0] == plain[:-1] + b',"sent":%d}' % doc["sent"], seen[0][:200]
+    finally:
+        st.every_round, st.STEP, st.PINGS, st.TRACE_STEP = saved
+        srv.shutdown()
+        srv.server_close()
+    # the pull side: its answer holds the stored round byte for byte
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    ticks, orig = [], st.every_round
+    st.every_round = lambda fn: ticks.append(fn)
+    try:
+        threading.Thread(target=st.run_listener,
+                         args=(f"127.0.0.1:{port}", "pull-" + TOKEN,
+                               lambda targets, ts: {t["id"]: [7.0] * 20 for t in targets},
+                               lambda t, ts: [hop(1, "10.0.0.9")]), daemon=True).start()
+        for _ in range(50):
+            if ticks:
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+
+        def ask():
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/agent/pull", headers={
+                "Authorization": "Bearer pull-" + TOKEN, "Content-Type": "application/json"},
+                data=json.dumps({**st.steps(), "ack": 0, "targets": [st.agent_view(target("t"))]}).encode())
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.read()
+        ask()
+        ticks[0](600)
+        raw = ask()
+        answer = json.loads(raw)
+        assert set(answer) == {"rounds", "ip", "version", "sent"} and len(answer["rounds"]) == 1, answer
+        assert json.dumps(answer["rounds"][0], separators=(",", ":")).encode() in raw, raw[:300]
+    finally:
+        st.every_round = orig
+
+
 def test_outbound_never_follows_a_redirect():
     """A redirected POST or token request is an error, never a second request to the place it points at."""
     seen = []

@@ -1751,7 +1751,7 @@ def refused(code, body):
 def run_agent(server, token, ping_fn, trace_fn):
     """Push mode: probe from here, push each round to the server; keep rounds while it is unreachable."""
     def call(path, body=None):
-        req = urllib.request.Request(server + path, data=body and json.dumps(body).encode(),
+        req = urllib.request.Request(server + path, data=body,
                                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                                               "User-Agent": f"smoketrace-agent/{VERSION}"})
         try:
@@ -1778,17 +1778,19 @@ def run_agent(server, token, ping_fn, trace_fn):
         if targets:
             pings, traces = probe_round(targets, ts, ping_fn, trace_fn, lossy.fresh)
             lossy.update(pings)
-            backlog.append({"ts": ts, "pings": pings, "traces": traces, "ip": my_ip()})     # "ip": 0.13
+            payload = json.dumps({"ts": ts, "pings": pings, "traces": traces, "ip": my_ip()}, separators=(",", ":"))
+            backlog.append((ts, payload.encode()))       # "ip": 0.13; kept as the bytes that go on the wire
         while backlog:
+            body = backlog[0][1][:-1] + b',"sent":%d}' % int(time.time())   # the clock now, spliced in, not re-encoded
             try:
-                call("/api/agent/push", {**backlog[0], "sent": int(time.time())})
+                call("/api/agent/push", body)
             except urllib.error.HTTPError as e:
                 why = e.read(4000).decode("utf-8", "replace")
                 if not refused(e.code, why):     # a wrong token, a server in trouble, a proxy: keep it for later
                     log(f"push to {server} failed, {len(backlog)} round(s) kept: {e} {why[:300]}")
                     break
                 # refused for what it holds: sending it again cannot help, and it must not hold up the rest
-                log(f"push to {server}: the round of {backlog[0]['ts']} was refused and is dropped: {e} {why[:300]}")
+                log(f"push to {server}: the round of {backlog[0][0]} was refused and is dropped: {e} {why[:300]}")
             except Exception as e:
                 log(f"push to {server} failed, {len(backlog)} round(s) kept: {e}")
                 break
@@ -1821,19 +1823,20 @@ def run_listener(listen, token, ping_fn, trace_fn):
                     state["targets"] = agent_targets(body["targets"])
                     take_steps(body)
                     ack = _int(body.get("ack") or 0, 0, 2 ** 40)
-                    while state["backlog"] and state["backlog"][0]["ts"] <= ack:
+                    while state["backlog"] and state["backlog"][0][0] <= ack:
                         state["backlog"].popleft()      # the server has these: drop them only now
                     # a round stamped ahead of this clock was stamped by a clock that was wrong: it is dropped, not
                     # sent (the server would never take it, and it would hold back the rounds behind it)
-                    kept = deque(r for r in state["backlog"] if r["ts"] <= int(time.time()) + STEP)
+                    kept = deque(e for e in state["backlog"] if e[0] <= int(time.time()) + STEP)
                     if len(kept) < len(state["backlog"]):
                         log(f"dropped {len(state['backlog']) - len(kept)} round(s) stamped ahead of this clock")
                     state["backlog"] = kept
-                    rounds = list(state["backlog"])[:PULL_BATCH]
+                    rounds, ip = [p for _, p in list(kept)[:PULL_BATCH]], state["ip"]
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 return self.reply(400, json.dumps({"error": str(e)}).encode())
-            self.reply(200, json.dumps({"rounds": rounds, "ip": state["ip"], "version": VERSION, "sent": int(time.time())},
-                                       separators=(",", ":")).encode())
+            # the rounds are JSON already: they are joined into the answer, not encoded again
+            tail = json.dumps({"ip": ip, "version": VERSION, "sent": int(time.time())}, separators=(",", ":"))
+            self.reply(200, b'{"rounds":[' + b",".join(rounds) + b"]," + tail[1:].encode())
 
         def reply(self, code, body):
             self.send_response(code)
@@ -1852,8 +1855,9 @@ def run_listener(listen, token, ping_fn, trace_fn):
         if targets:
             pings, traces = probe_round(targets, ts, ping_fn, trace_fn, state["lossy"].fresh)
             state["lossy"].update(pings)
+            payload = json.dumps({"ts": ts, "pings": pings, "traces": traces}, separators=(",", ":")).encode()
             with lock:
-                state["backlog"].append({"ts": ts, "pings": pings, "traces": traces})
+                state["backlog"].append((ts, payload))
 
     threading.Thread(target=every_round, args=(one,), daemon=True).start()
     log(f"smoketrace agent: waiting for the server on {listen}")
