@@ -1957,17 +1957,19 @@ def run_main(work, server=None, path=None):
 
 
 def collector(path, source, targets_fn, ping_fn, trace_fn, before=lambda: None, after=lambda ts: None):
-    lossy = Lossy()
+    lossy, first = Lossy(), [True]
 
     def one(ts):
         before()
 
-        def early(pings):          # the pings are on disk before the traces end: the first chart needs no mtr
+        def early(pings):          # the pings are on disk before the traces end: a new install's first chart needs no mtr
             try:
                 store(path, *round_rows(source, ts, pings, {}), ts)
             except Exception as e:  # the full write below still happens
                 log(f"round {ts}: storing the pings early failed: {e}")
-        pings, traces = probe_round(targets_fn(), ts, ping_fn, trace_fn, lossy.fresh, on_pings=early)
+        # only the first round: later rounds would write their pings twice for nothing
+        pings, traces = probe_round(targets_fn(), ts, ping_fn, trace_fn, lossy.fresh, on_pings=early if first[0] else None)
+        first[0] = False
         lossy.update(pings)
         store(path, *round_rows(source, ts, pings, traces), ts)     # the same rows again: INSERT OR REPLACE
         after(ts)

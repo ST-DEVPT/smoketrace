@@ -2737,6 +2737,21 @@ def test_a_round_that_took_less_than_a_step_from_its_real_start_is_not_reported(
     assert ran == [300] and not any("took" in x for x in lines), lines
 
 
+def test_only_the_first_round_stores_its_pings_early():
+    """A collector's first round writes its pings before the traces, the later rounds write once: the second
+    round's pings are not written twice (the early write repeats the full write's rows)."""
+    calls = []
+    t = [{"id": "a", "host": "192.0.2.1", "probe": "icmp", "group": "g", "name": "a"}]
+    saved = st.store, st.every_round
+    st.store = lambda path, rp, rt, now: calls.append((now, len(rp)))
+    st.every_round = lambda fn: (fn(600), fn(900))
+    try:
+        st.collector("unused", "local", lambda: t, lambda targets, ts: {"a": [1.0]}, lambda tg, ts: [])
+    finally:
+        st.store, st.every_round = saved
+    assert calls == [(600, 1), (600, 1), (900, 1)], calls
+
+
 def test_pings_are_handed_over_before_the_traces_end():
     """A round's pings reach on_pings while mtr is still running: a trace that waits for that does not time out,
     and the traces still come back, unchanged, once they end."""
