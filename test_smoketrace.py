@@ -2759,6 +2759,35 @@ def test_pings_are_handed_over_before_the_traces_end():
     assert list(traces) == ["a"] and traces["a"][0]["ip"] == "192.0.2.1", traces
 
 
+ROUTE_HEAD = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+EXAMPLE_INI = ("# header\n\n[LAN]\nRouter = 192.168.1.1\n\n[Internet]\nCloudflare DNS = 1.1.1.1\n"
+               "Google DNS = 8.8.8.8\n")
+
+
+def test_example_targets_use_this_machines_gateway():
+    """The first start's router is the default gateway of /proc/net/route (little-endian hex, lowest metric, the
+    gateway flag set). It is left out for a public gateway (a VPS), Docker's bridge, and no default route at all;
+    the other groups are never touched and the file is not rewritten by default_gateway itself."""
+    home = ROUTE_HEAD + "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" \
+        "wlan0\t00000000\t0102A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n" \
+        "eth0\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+    assert st.default_gateway(home) == st.ipaddress.IPv4Address("192.168.1.1")
+    assert "Router = 192.168.1.1\n" in st.example_targets(EXAMPLE_INI, home)
+    vps = ROUTE_HEAD + "eth0\t00000000\t010071CB\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"      # 203.0.113.1
+    assert st.default_gateway(vps) is None
+    assert "LAN" not in st.example_targets(EXAMPLE_INI, vps) and "Router" not in st.example_targets(EXAMPLE_INI, vps)
+    bridge = ROUTE_HEAD + "eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"      # 172.17.0.1
+    assert st.default_gateway(bridge, "172.17.0.2") is None
+    assert st.default_gateway(bridge) is None
+    other = ROUTE_HEAD + "eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"      # 172.18.0.1
+    assert st.default_gateway(other, "172.18.0.5") is None
+    assert st.default_gateway(other, "192.168.1.9") == st.ipaddress.IPv4Address("172.18.0.1")
+    assert st.default_gateway("") is None and st.default_gateway(ROUTE_HEAD) is None
+    text = st.example_targets(EXAMPLE_INI, "")
+    assert text == "# header\n\n[Internet]\nCloudflare DNS = 1.1.1.1\nGoogle DNS = 8.8.8.8\n", repr(text)
+    assert st.example_targets(EXAMPLE_INI, home).count("[Internet]") == 1
+
+
 def child_that_stops_itself(body, after):
     """A python child that runs body, and sends itself SIGTERM once after() says it is up: the same handler a real
     SIGTERM reaches, on every OS (_thread.interrupt_main runs a Python handler; Windows has SIGTERM as a name)."""

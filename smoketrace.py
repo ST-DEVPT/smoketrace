@@ -538,6 +538,62 @@ def add_new_agents(targets, agents, known):
     return new if listed else []
 
 
+def default_gateway(route, own=""):
+    """The gateway of the default route in the text of /proc/net/route, or None. The lowest metric among the rows
+    with destination 0 and the gateway flag wins. None too when that gateway is public (a cloud VPS: its router is
+    not one this machine should watch) or when it is Docker's bridge: 172.17.0.1, or an address on the same /16 as
+    `own`, this container's address when that is in 172.16.0.0/12 (Docker's default pools)."""
+    best = None
+    for row in route.splitlines()[1:]:
+        f = row.split()
+        try:
+            if len(f) < 7 or f[1] != "00000000" or not int(f[3], 16) & 2:
+                continue
+            gw, metric = ipaddress.IPv4Address(bytes.fromhex(f[2])[::-1]), int(f[6])     # little-endian hex
+        except ValueError:
+            continue
+        if best is None or metric < best[0]:
+            best = (metric, gw)
+    if best is None or not best[1].is_private:
+        return None
+    gw = best[1]
+    if str(gw) == "172.17.0.1":
+        return None
+    try:
+        own_ip = ipaddress.IPv4Address(own)
+    except ValueError:
+        return gw
+    if own_ip in ipaddress.ip_network("172.16.0.0/12") and gw in ipaddress.ip_network(f"{own}/16", strict=False):
+        return None
+    return gw
+
+
+def example_targets(text, route="", own=""):
+    """The example targets file with its router set to this machine's default gateway (default_gateway). With no
+    usable gateway the [LAN] group goes, so the first start does not watch an address that is not ours."""
+    gw = default_gateway(route, own)
+    if gw is None:
+        return re.sub(r"\[LAN\]\nRouter = 192\.168\.1\.1\n\n?", "", text)
+    return text.replace("Router = 192.168.1.1", f"Router = {gw}")
+
+
+def local_address():
+    """This machine's address on its default route. No packet is sent; "" when there is no route."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))     # UDP connect only picks the interface
+            return s.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def proc_route():
+    try:
+        return Path("/proc/net/route").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def load_config(a):
     """-> {targets, agents, step, pings, files}, from SmokePing's config or targets.ini, plus AGENTS."""
     files, step, pings, agents = [], DEFAULT_STEP, DEFAULT_PINGS, {}
@@ -557,7 +613,8 @@ def load_config(a):
             raise SystemExit("*** Database ***: step must be 60-3600 s and pings 1-100")
     elif not edited.exists():
         if not a.targets.exists() and (HERE / "targets.ini").exists():
-            shutil.copy(HERE / "targets.ini", a.targets)
+            a.targets.write_text(example_targets((HERE / "targets.ini").read_text(encoding="utf-8"), proc_route(),
+                                                 local_address()), encoding="utf-8")
             log(f"wrote an example targets file to {a.targets}: put your targets in it")
         targets = load_targets(a.targets)
         files.append(a.targets)
