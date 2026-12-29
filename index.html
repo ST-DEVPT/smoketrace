@@ -433,7 +433,8 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let CSSV = {};      // theme colours, read once per theme: the theme action empties this, so the next draw reads the new ones
+const cssv = n => CSSV[n] ??= getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
@@ -1290,11 +1291,16 @@ function heatColors() {
     lat0: v("--lat-0"), lat1: v("--lat-1"), lat2: v("--lat-2"), ink: v("--ink"), ink2: v("--ink-2"), ink3: v("--ink-3"),
     bg: v("--bg"), panel2: v("--panel-2"), line: v("--line"), hover: v("--hover"), accent: v("--accent") };
 }
+// a canvas's bitmap is reallocated only when its size changes: assigning width clears it and costs a re-layout
+function sizeCanvas(cv, W, H, dpr) {
+  const bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+}
 function drawHeat() {
   const sc = $("#hmScroll"), cv = $("#hm");
   if (!sc || !cv || !S.b) return;
   const W = sc.clientWidth, H = sc.clientHeight, dpr = devicePixelRatio || 1;
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  sizeCanvas(cv, W, H, dpr);
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); g.textBaseline = "middle";
   const C = heatColors(), F = "Archivo, system-ui, sans-serif", M = "'Plex Mono', ui-monospace, monospace";
@@ -1502,8 +1508,8 @@ async function fetchMinis() {
 function drawMini(el) {
   const cv = el.querySelector("canvas"), pts = S.minis[el.dataset.card] || [];
   const W = cv.clientWidth, H = 56, dpr = devicePixelRatio || 1;
-  cv.width = W * dpr; cv.height = H * dpr;
-  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  sizeCanvas(cv, W, H, dpr);
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const vals = pts.flatMap(p => [p[1], p[3]]).filter(v => v != null).sort((a, b) => a - b);
   if (!vals.length) return;
   const hi = vals[Math.floor((vals.length - 1) * .97)] * 1.08 || 1, lo = vals[0] * .85, bw = W / pts.length;   // the shape, not the zero line
@@ -1705,7 +1711,7 @@ function drawChart() {
   const cv = $("#chart"), d = S.det;
   if (!cv) return;
   const W = cv.parentElement.clientWidth, H = L.t + L.ph + L.g1 + L.lh + L.g2 + L.rh + L.ax, dpr = devicePixelRatio || 1;
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.height = H + "px";
+  sizeCanvas(cv, W, H, dpr); cv.style.height = H + "px";
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const C = Object.fromEntries(["--ink", "--ink-2", "--ink-3", "--grid", "--axis", "--bg", "--smoke", "--cell-warn", "--cell-crit", "--cell-down", "--accent"].map(n => [n, cssv(n)]));
@@ -1971,7 +1977,7 @@ document.addEventListener("click", e => {
   const ds = b.dataset;
   if (ds.tog != null) { S.open.has(ds.tog) ? S.open.delete(ds.tog) : S.open.add(ds.tog); store.set("treeOpen", JSON.stringify([...S.open])); renderSide(); return; }
   if (ds.act === "drawer") { $("#menuBtn").setAttribute("aria-expanded", document.body.classList.toggle("drawer")); return; }
-  if (ds.act === "theme") { const v = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = v; store.set("theme", v); themeBtn(); S.id ? (drawChart(), renderHops()) : renderDash(); return; }
+  if (ds.act === "theme") { const v = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = v; store.set("theme", v); CSSV = {}; themeBtn(); S.id ? (drawChart(), renderHops()) : renderDash(); return; }
   if (ds.act === "lang") { store.set("lang", LANG === "pt" ? "en" : "pt"); location.reload(); return; }
   if (ds.act === "retry") { refresh(); return; }
   if (ds.act === "tadd") { editTarget(null, S.tpage ? "" : S.f.g); return; }

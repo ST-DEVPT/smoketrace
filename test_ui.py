@@ -230,6 +230,46 @@ with sync_playwright() as p:
     b.close()
 
 
+# ---------- drawing (1): colour reads are cached per theme, canvases are resized only when their size changes ----------
+PATCH_COUNTERS = """
+window.__gcs = 0; const g0 = window.getComputedStyle;
+window.getComputedStyle = (...a) => { __gcs++; return g0.apply(window, a); };
+window.__cw = 0; const wd = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
+Object.defineProperty(HTMLCanvasElement.prototype, 'width', { configurable: true, get() { return wd.get.call(this); }, set(v) { __cw++; wd.set.call(this, v); } });
+"""
+SCROLL_HEAT = """(async () => {
+  const sc = document.querySelector('#hmScroll');
+  for (let i = 0; i < 20; i++) { sc.scrollTop = i * 15; await new Promise(r => setTimeout(r, 30)); }
+  return true; })()"""
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    pg = b.new_page(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW)
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('#hm') && document.querySelector('#hm').width > 1")
+    pg.evaluate(PATCH_COUNTERS)
+    pg.evaluate(SCROLL_HEAT)
+    r = pg.evaluate("[__gcs, __cw]")
+    check("heatmap: scrolling 20 times reads no colour and sets no canvas size", r == [0, 0], r)
+    dark = pg.evaluate("cssv('--cell-ok')")
+    pg.click("[data-act=theme]")
+    light = pg.evaluate("cssv('--cell-ok')")
+    check("a theme change still reaches the heatmap colours", dark == "#24361f" and light == "#c3d6b6", [dark, light])
+    pg.click("[data-act=theme]")
+
+    pg.evaluate("openTarget('internet-cloudflare-dns')")
+    pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#chart')")
+    pg.wait_for_timeout(300)
+    pg.evaluate(PATCH_COUNTERS)
+    pg.evaluate("(async () => { for (let i = 0; i < 10; i++) { drawChart(); await new Promise(r => setTimeout(r, 5)); } return 1; })()")
+    r = pg.evaluate("[__gcs, __cw]")
+    check("chart: ten redraws read no colour and set no canvas size", r == [0, 0], r)
+    check("no page errors", not errors, errors)
+    b.close()
+
 
 # ---------- the targets page: its own server on a temporary targets.ini, with a password ----------
 import argparse  # noqa: E402
