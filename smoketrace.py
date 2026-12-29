@@ -774,7 +774,7 @@ def real_ping(targets, _ts):
             try:
                 by_host = fping([t["host"] for t in group], family)
                 out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in group})
-            except RuntimeError as e:      # the TCP and DNS numbers of this round still count
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:      # fping missing, killed or late: TCP and DNS still count
                 log(f"fping failed: {e}")
                 failed = e
         if failed and not futs and not out:

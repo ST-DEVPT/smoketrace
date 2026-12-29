@@ -882,6 +882,18 @@ def test_a_window_starts_on_the_route_it_was_on():
             assert [(e["from"], e["to"]) for e in ev if e["kind"] == "route"] == [("A", "B")]
 
 
+def test_a_failing_fping_leaves_the_tcp_numbers_of_its_round():
+    real_tcp, real_run = st.tcp_ping, st.run
+    try:
+        st.tcp_ping = lambda t: [7.0] * st.PINGS
+        st.run = lambda cmd, timeout: (_ for _ in ()).throw(FileNotFoundError(2, "fping"))
+        got = st.real_ping([{"id": "icmp", "host": "10.9.9.9", "probe": "icmp"},
+                            {"id": "tcp", "host": "127.0.0.1", "probe": "tcp", "port": 9}], 0)
+        assert got["tcp"] == [7.0] * st.PINGS and "icmp" not in got   # no row for the ICMP target: a gap, not loss
+    finally:
+        st.tcp_ping, st.run = real_tcp, real_run
+
+
 def test_old_database_is_upgraded():
     with tempfile.TemporaryDirectory() as d:
         db = Path(d, "old.db")
