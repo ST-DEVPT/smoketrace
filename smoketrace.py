@@ -3124,6 +3124,7 @@ class Server(ThreadingHTTPServer):
 
 
 BODY_LIMIT = {"/login": 4096, "/api/targets": 65536, "/api/sites": 65536, "/api/update": 4096}   # bytes; a push: MAX_PUSH
+BODY_TOTAL = 5      # seconds a viewer's request body may take to arrive: a trickle holds one of VIEWER_SLOTS for this long
 SIGNED_IN_POSTS = ("/api/targets", "/api/sites", "/api/update")
 
 
@@ -3305,7 +3306,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(401, b'{"error":"sign in"}', size)
         if not 0 <= size <= limit or (size == 0 and path != "/api/update"):
             return self.refuse(413, b'{"error":"too large"}', size)
-        body = read_body(self.rfile, size)
+        body = read_body(self.rfile, size, total=HTTP_TOTAL if path == "/api/agent/push" else BODY_TOTAL)
         if path == "/login" and PASSWORD:
             given = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
             key = login_key(self.client_ip())

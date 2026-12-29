@@ -1721,6 +1721,33 @@ def test_agents_are_not_starved_by_viewers():
             srv.server_close()
 
 
+# verifier 4A (release 0.18.0): a request body trickled in by a stranger holds a viewer's slot only for BODY_TOTAL s
+def test_a_trickled_body_does_not_hold_the_viewers_slot_for_long():
+    """A POST whose body arrives one byte a second takes the viewers' only slot for BODY_TOTAL seconds at most,
+    so a viewer is answered again while it is still trickling."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved, one = st.VIEWER_SLOTS, threading.BoundedSemaphore(1)
+        st.VIEWER_SLOTS = one
+        s = socket.create_connection(srv.server_address)
+        try:
+            s.sendall(b"POST /login HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                      b"Content-Length: 200\r\n\r\n")
+            t0 = time.time()
+            while time.time() - t0 < 8:               # the body never completes: one byte every half second
+                try:
+                    s.sendall(b"a")
+                except OSError:                       # the server gave up on the body and closed: that is the point
+                    break
+                time.sleep(0.5)
+            assert "<form" in call(url + "/login")             # a viewer gets its page: a 503 would raise here
+        finally:
+            s.close()
+            st.VIEWER_SLOTS = saved
+            srv.shutdown()
+            srv.server_close()
+
+
 def test_one_address_holds_only_so_many_connections():
     """Past PER_PEER connections from one untrusted address the next is closed at once; a trusted proxy is exempt."""
     saved = st.PER_PEER, st.TRUSTED_NETS
