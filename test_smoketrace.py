@@ -325,6 +325,40 @@ def test_ipv6_hosts_fping6_and_round_trips():
     assert st.agent_targets([st.agent_view(target("w", "dual.example", family=6))])[0]["family"] == 6
 
 
+def test_dns_queries_keep_their_deadline_and_check_names():
+    dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    dns.bind(("127.0.0.1", 0))
+    port = dns.getsockname()[1]
+
+    def drip():                            # answers every query with a wrong id, a little at a time, for 3 s
+        q, peer = dns.recvfrom(512)
+        end = time.time() + 3
+        while time.time() < end:
+            dns.sendto(bytes([q[0] ^ 0xFF, q[1] ^ 0xFF]) + b"\x81\x80" + bytes(8), peer)
+            time.sleep(0.1)
+    threading.Thread(target=drip, daemon=True).start()
+    orig = socket.getaddrinfo
+    socket.getaddrinfo = lambda h, p, **kw: orig(h, port if p == 53 else p, **kw)
+    try:
+        start = time.monotonic()
+        try:
+            st.dns_query("127.0.0.1", "example.org", timeout=1.0)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("a wrong-id answer counted as the reply")
+        assert time.monotonic() - start < 2.5, "stray replies pushed the deadline back"
+        for bad in ("a" * 64 + ".example", "a..b", ""):
+            try:
+                st.dns_query("127.0.0.1", bad, timeout=0.1)
+            except OSError:
+                continue
+            raise AssertionError(f"{bad!r} sent as a query")
+    finally:
+        socket.getaddrinfo = orig
+        dns.close()
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)

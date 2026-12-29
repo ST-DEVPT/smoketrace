@@ -49,6 +49,7 @@ from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from secrets import randbelow
 from urllib.parse import parse_qs, unquote, urlparse
 
 VERSION = "0.17.0"           # the top of CHANGELOG.md says the same; a test checks
@@ -662,24 +663,35 @@ def tcp_ping(t):
 
 
 def dns_query(server, name, qtype=1, timeout=2.0):
-    """One query over UDP -> the response; raises OSError on timeout. Any answer counts, even NXDOMAIN."""
-    qid = random.randrange(65536)
+    """One query over UDP -> the response; raises OSError on timeout. Any answer counts, even NXDOMAIN. Replies with
+    another id, or from anyone but the server, are ignored; the deadline holds however many of them come."""
+    labels = [p.encode() for p in name.strip(".").split(".")]
+    if not all(0 < len(p) < 64 for p in labels) or sum(len(p) + 1 for p in labels) > 254:
+        raise OSError(f"bad DNS name {name!r}")          # a label over 63 bytes would send a malformed query
+    qid = randbelow(65536)                               # unpredictable: a spoofed reply must guess it
     q = (struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
-         + b"".join(bytes([len(p)]) + p.encode() for p in name.strip(".").split(".")) + b"\0"
-         + struct.pack(">HH", qtype, 1))
+         + b"".join(bytes([len(p)]) + p for p in labels) + b"\0" + struct.pack(">HH", qtype, 1))
     fam, _, _, _, addr = socket.getaddrinfo(server, 53, type=socket.SOCK_DGRAM)[0]
+    end = time.monotonic() + timeout
     with socket.socket(fam, socket.SOCK_DGRAM) as s:
-        s.settimeout(timeout)
-        s.sendto(q, addr)
-        while True:
-            data, _ = s.recvfrom(4096)
-            if data[:2] == q[:2]:
+        s.connect(addr)                                  # the kernel drops other senders; a refused port fails at once
+        s.send(q)
+        while (left := end - time.monotonic()) > 0:
+            s.settimeout(left)
+            data = s.recv(4096)
+            if len(data) >= 12 and data[:2] == q[:2] and data[2] & 0x80:
                 return data
+    raise TimeoutError("no answer")
 
 
 def dns_ping(t):
-    """Time to an answer from a DNS server, like SmokePing's DNS probe."""
-    return spaced(PINGS, lambda: dns_query(t["host"], t["lookup"]))
+    """Time to an answer from a DNS server, like SmokePing's DNS probe; the server's name is resolved once, outside
+    the timing, as TCP targets are."""
+    try:
+        ip = socket.getaddrinfo(t["host"], 53, type=socket.SOCK_DGRAM)[0][4][0]
+    except (OSError, UnicodeError):
+        return [None] * PINGS
+    return spaced(PINGS, lambda: dns_query(ip, t["lookup"]))
 
 
 def real_ping(targets, _ts):
