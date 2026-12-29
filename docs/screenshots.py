@@ -75,12 +75,12 @@ def section(page, locator, path, right=24):
                                                      "height": box["height"]}, **JPEG)
 
 
-def frame(page, first, last, path):
+def frame(page, first, last, path, pad_bottom=16):
     """From the top of one part of the page to the bottom of another, with the page's padding around it."""
     a, b = first.bounding_box(), last.bounding_box()
     top = page.evaluate("scrollY")
     page.screenshot(path=path, full_page=True, clip={"x": a["x"] - 16, "y": a["y"] + top - 8, "width": a["width"] + 32,
-                                                     "height": b["y"] + b["height"] - a["y"] + 16}, **JPEG)
+                                                     "height": b["y"] + b["height"] - a["y"] + pad_bottom}, **JPEG)
 
 
 def main():
@@ -144,14 +144,18 @@ def shoot():
 
         page = new_page(browser, viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
         open_target(page, "internet-cloudflare-dns")
-        frame(page, page.locator("#chart"), page.locator("#trace"), DOCS / "phone.jpg")
+        # from the chart's heading to the first site's hop table, the one the page opens on
+        frame(page, page.locator("#chart").locator("xpath=ancestor::section[1]"), page.locator("#trace .tw").first,
+              DOCS / "phone.jpg", pad_bottom=0)
         page.close()
 
         page = new_page(browser, viewport={"width": 1600, "height": 1000})
         page.goto(f"{URL}/#/sites")
         page.wait_for_function("""document.querySelector('[data-page="sites"]') && document.querySelector('[data-page="sites"] table, [data-page="sites"] .site')""")
         page.wait_for_timeout(600)          # the sites' answers and their first refresh
-        page.screenshot(path=DOCS / "sites.jpg", **JPEG)
+        bottom = page.evaluate("""() => { const v = document.querySelector('[data-page="sites"]');
+            return Math.max(...[...v.querySelectorAll('*')].map(e => e.getBoundingClientRect().bottom)); }""")
+        page.screenshot(path=DOCS / "sites.jpg", clip={"x": 0, "y": 0, "width": 1600, "height": min(1000, bottom + 32)}, **JPEG)
         page.close()
 
         # the card's chart: the same target and route as detail.jpg, at the width the card shows it in
