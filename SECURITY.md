@@ -14,9 +14,11 @@ off the open internet, or put it behind HTTPS and a sign-in of your own.
 - Sign-out is a `POST` to `/logout`. It revokes that one session, and the revocation is kept in the database, so
   it holds across restarts until the session would have expired. A `GET` to `/logout` does nothing.
 - A sign-in request from another site (`Sec-Fetch-Site: cross-site`) is refused.
-- A wrong password is answered after one second, and the wait grows for each further wrong password from the same
-  address: one second for the first five, then doubling, to 30 seconds at most. While one sign-in is being checked,
-  others are answered `429` at once. An IPv6 `/64` counts as one address, since it is one customer's network.
+- The limit is per address, not global. Each address (an IPv6 `/64` counts as one, since it is one customer's
+  network) has its own count of wrong passwords. A wrong password is answered after one second, and the wait grows
+  for each further wrong password from that address: one second for the first five, then doubling, to 30 seconds at
+  most. While an address is in its wait, its sign-ins are answered `429` without being checked. Other addresses are
+  not held up.
 - `/metrics` needs `METRICS_TOKEN` as a bearer token when it is set.
 
 ## Proxies
