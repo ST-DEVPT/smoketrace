@@ -1244,13 +1244,18 @@ def route_segments(traces):
     for ts, key in traces:
         if key != last:         # most rounds repeat the last path: only a different one is looked at
             p, last = split_path(key), key
-            if segs and same_route(known[segs[-1]["route"]], p):
-                i = segs[-1]["route"]
-            else:
-                i = next((k for k, q in enumerate(known) if same_route(q, p)), None)
-                if i is None:
-                    known.append(p)
-                    i = len(known) - 1
+            cur = segs[-1]["route"] if segs else None
+            cands = [k for k, q in enumerate(known) if same_route(q, p)]
+            if cur in cands:                 # still the route it was on: a silent hop or a cut trace is no change
+                i = cur
+            elif len(cands) == 1:
+                i = cands[0]
+            elif cands:                      # several routes fit a partial trace and it is not the current one: undecided
+                i = cur
+            else:                            # no known route fits: a new one (never a merge of two partial traces)
+                known.append(p)
+                i = len(known) - 1
+            if i != cur:
                 segs.append({"route": i, "from": ts, "to": ts})
             if fuller(known[i], p):      # a partial trace never overwrites a fuller one of the same route
                 known[i] = p

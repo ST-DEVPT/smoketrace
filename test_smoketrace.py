@@ -894,6 +894,19 @@ def test_a_failing_fping_leaves_the_tcp_numbers_of_its_round():
         st.tcp_ping, st.run = real_tcp, real_run
 
 
+# verifier 4B: partial traces of one route never start a route
+def test_partial_traces_of_one_route_are_no_change():
+    A = [hop(1, "s0"), hop(2, "a1"), hop(3, "a2")]
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        seq = [(0, [hop(1, "s0"), hop(2, None), hop(3, "a2")]), (300, [hop(1, "s0"), hop(2, "a1"), hop(3, None)]), (600, A)]
+        st.store(db, [], [("local", "t", ts, json.dumps(h), st.path_key(h)) for ts, h in seq], 600)
+        with st.db_open(db) as c:
+            segs, known = st.route_segments(st.load_paths(c, "local", "t"))
+            assert len(segs) == 1 and known[0] == ["s0", "a1", "a2"]
+
+
 def test_old_database_is_upgraded():
     with tempfile.TemporaryDirectory() as d:
         db = Path(d, "old.db")
