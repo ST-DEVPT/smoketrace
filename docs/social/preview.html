@@ -34,21 +34,19 @@
   <div class="shot"><img src="chart.jpg" alt=""></div>
   <div class="caption">The route changes at hop 5. Latency follows.</div>
   <svg class="routes" viewBox="0 0 490 170" width="490" height="170" aria-hidden="true">
-    <!-- the two routes as the chart draws them: the shared hops, the split, route B's red hop 5, route A on -->
-    <g fill="none" stroke-width="4" stroke-linecap="round">
-      <path d="M10 40 H160" stroke="#6eb0cf"/>
-      <path d="M160 40 H310" stroke="#6eb0cf"/>
-      <path d="M160 40 L185 110 H210 L235 40" stroke="#b69ae0"/>
+    <!-- the two routes: four hops in common, then A to its hop 7 and B, from its red hop 5, to its hop 8 -->
+    <g fill="none" stroke-width="4" stroke-linejoin="round">
+      <path d="M160 34 L210 104 H360" stroke="#b69ae0"/>
+      <path d="M10 34 H310" stroke="#6eb0cf"/>
     </g>
     <g fill="#111110" stroke-width="3">
-      <circle cx="10" cy="40" r="6" stroke="#6eb0cf"/><circle cx="60" cy="40" r="6" stroke="#6eb0cf"/>
-      <circle cx="110" cy="40" r="6" stroke="#6eb0cf"/><circle cx="160" cy="40" r="6" stroke="#6eb0cf"/>
-      <circle cx="210" cy="40" r="6" stroke="#6eb0cf"/><circle cx="260" cy="40" r="6" stroke="#6eb0cf"/><circle cx="310" cy="40" r="6" stroke="#6eb0cf"/>
-      <circle cx="210" cy="110" r="8" stroke="#e24a43" fill="#e24a43"/>
+      <circle cx="10" cy="34" r="6" stroke="#6eb0cf"/><circle cx="60" cy="34" r="6" stroke="#6eb0cf"/><circle cx="110" cy="34" r="6" stroke="#6eb0cf"/><circle cx="160" cy="34" r="6" stroke="#6eb0cf"/><circle cx="210" cy="34" r="6" stroke="#6eb0cf"/><circle cx="260" cy="34" r="6" stroke="#6eb0cf"/><circle cx="310" cy="34" r="6" stroke="#6eb0cf"/>
+      <circle cx="260" cy="104" r="6" stroke="#b69ae0"/><circle cx="310" cy="104" r="6" stroke="#b69ae0"/><circle cx="360" cy="104" r="6" stroke="#b69ae0"/>
+      <circle cx="210" cy="104" r="8" stroke="#e24a43" fill="#e24a43"/>
     </g>
-    <text x="232" y="148">hop 5: loss starts here</text>
-    <text x="190" y="20" fill="#b69ae0">B</text>
-    <text x="318" y="46" fill="#6eb0cf">A</text>
+    <text x="330" y="40" style="fill:#6eb0cf">A</text>
+    <text x="380" y="110" style="fill:#b69ae0">B</text>
+    <text x="198" y="146">loss starts here, at hop 5</text>
   </svg>
   <div class="strip"><i style="flex:5;background:#6eb0cf"></i><i style="flex:2;background:#b69ae0"></i><i style="flex:4;background:#6eb0cf"></i><i style="flex:1;background:#5fbf9f"></i></div>
 </body>

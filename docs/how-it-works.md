@@ -16,7 +16,7 @@ Click any moment (or <kbd>←</kbd> <kbd>→</kbd> and <kbd>Enter</kbd>) for its
 route** (the default) or the **previous round**. The moment is kept in the address, so back, reload and a shared
 link show the same one.
 
-<p align="center"><img alt="Quad9 in its hour of loss: loss on hop 2 tagged rate-limit, loss from hop 5 to the end tagged real loss" src="loss.jpg"></p>
+<p align="center"><img alt="Quad9 in its hour of loss: loss on hop 2 tagged rate-limit, loss from hop 5 to the end tagged as starting there" src="loss.jpg"></p>
 
 - The **route lines** beside the hops: one line where both routes pass through the same router, two side by side
   where they part, a red station where real loss starts, a small hollow one for a hop that never answers.
