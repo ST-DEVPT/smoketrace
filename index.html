@@ -437,6 +437,11 @@ dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
   #report .fig b { display: block; font-size: 14pt; font-weight: 500; }
   #report .chart { margin: 8pt 0; }
   #report svg { display: block; width: 100%; height: auto; }
+  #report svg text { font-size: 8pt; }
+  #report h1, #report h2 { break-after: avoid; }
+  #report thead { display: table-header-group; }
+  #report .chart, #report .fig, #report ul { break-inside: avoid; }
+  #report .tb, #report .end { break-inside: avoid; }
   #report table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
   #report th, #report td { padding: 3pt 5pt; text-align: left; vertical-align: top; border-bottom: .5pt solid #c7c2b6; }
   #report th.n, #report td.n { text-align: right; font-family: "Plex Mono", monospace; }
@@ -581,7 +586,7 @@ const I18N = {
     searchChip: q => `Search “${q}”`, pickedChip: n => pl(n, "target picked", "targets picked"), remove: "Remove",
     offlineAt: a => `Can't reach smoketrace. The figures below are from ${a}.`,
     xBtn: "Export", xTitle: n => `Export: ${n}`, xCard: "Card", xPng: "Download PNG", xPrint: "Print report", xCsv: "CSV of the points", xJson: "JSON of the model",
-    xPriv: "Remove private addresses and names", xPrivOn: "Private addresses, reverse names, and each site's public address and place are left out of every output.",
+    xPriv: "Remove private addresses and names", xPrivOn: "Private addresses with their names, and each site's public address, place and note, are left out of every output.",
     xPrivOff: "Off: this shows private addresses (10.x, 172.16.x, 192.168.x, 100.64.x and the like), their reverse names, and each site's public address and place. Share it only with people who should see them.",
     xTicket: "Ticket or circuit number (optional)", xMdTitle: "Markdown for a ticket", xMdHint: "If copying does not work on this address, select the text and copy it with Ctrl+C.",
     xDl: "Download Markdown", xNoTrace: "Needs a traceroute on this page first.", xHidden: "address hidden", xPrivate: "private hop",
@@ -589,7 +594,10 @@ const I18N = {
     xLossAt: (n, rest) => `Loss starts at hop ${n}${rest}`, xHop1: p => `Hop 1 loss: ${p}`,
     xRateLimit: "Loss on one middle hop alone is ICMP rate-limiting: the hops after it lose nothing.",
     xNoOrigin: "There is loss, but the traceroute does not show where it starts.",
-    xClean: "Nothing to report: no loss in this period, and the route reaches the target.",
+    xClean: "No loss in this period.", xNoData: "No loss was measured in this period.",
+    xPastLoss: "Loss earlier in this period, none at the latest measurement. Where it began is not stated.", xReached: "The route reaches the target.",
+    xMore: n => `and ${n} more`, xMedianSince: at => `Median since ${at}`, xLossSince: at => `Loss since ${at}`, xOverPeriod: (p, d) => `${p} over ${d}`,
+    xReportTitle: n => `Latency and loss report: ${n}`,
     xLimits: "ICMP can be rate-limited, and the way back can differ from the way out. These are measurements of this period, not a verdict on anyone's network.",
     xMeasured: (n, m, s) => `Measured from ${n} of ${m} sites over ${s}.`, xMade: (z, when) => `smoketrace · ${z} · ${when}`,
     xOthers: "How the sites see it", xFigures: "Figures", xWhat: "What was measured", xPeriod: "Period", xYes: "yes", xNo: "no",
@@ -694,7 +702,7 @@ const I18N = {
     searchChip: q => `Pesquisa “${q}”`, pickedChip: n => pl(n, "alvo escolhido", "alvos escolhidos"), remove: "Remover",
     offlineAt: a => `Sem ligação ao smoketrace. Os valores abaixo são de ${a}.`,
     xBtn: "Exportar", xTitle: n => `Exportar: ${n}`, xCard: "Cartão", xPng: "Transferir PNG", xPrint: "Imprimir relatório", xCsv: "CSV dos pontos", xJson: "JSON do modelo",
-    xPriv: "Remover endereços e nomes privados", xPrivOn: "Endereços privados, nomes inversos e o endereço público e o sítio de cada local ficam fora de todos os resultados.",
+    xPriv: "Remover endereços e nomes privados", xPrivOn: "Endereços privados com os seus nomes, e o endereço público, o sítio e a nota de cada local, ficam fora de todos os resultados.",
     xPrivOff: "Desligado: mostra endereços privados (10.x, 172.16.x, 192.168.x, 100.64.x e semelhantes), os seus nomes inversos e o endereço público e o sítio de cada local. Partilhe só com quem deve ver.",
     xTicket: "Número do ticket ou do circuito (opcional)", xMdTitle: "Markdown para um ticket", xMdHint: "Se a cópia não funcionar neste endereço, selecione o texto e copie com Ctrl+C.",
     xDl: "Transferir Markdown", xNoTrace: "Precisa primeiro de um traceroute nesta página.", xHidden: "endereço oculto", xPrivate: "salto privado",
@@ -702,7 +710,10 @@ const I18N = {
     xLossAt: (n, rest) => `A perda começa no salto ${n}${rest}`, xHop1: p => `Perda no salto 1: ${p}`,
     xRateLimit: "Perda só num salto do meio é limitação de ICMP: os saltos seguintes não perdem nada.",
     xNoOrigin: "Há perda, mas o traceroute não mostra onde começa.",
-    xClean: "Nada a reportar: sem perda neste período, e a rota chega ao alvo.",
+    xClean: "Sem perda neste período.", xNoData: "Não se mediu perda neste período.",
+    xPastLoss: "Houve perda antes neste período, nenhuma na última medição. Não se indica onde começou.", xReached: "A rota chega ao alvo.",
+    xMore: n => `e mais ${n}`, xMedianSince: at => `Mediana desde ${at}`, xLossSince: at => `Perda desde ${at}`, xOverPeriod: (p, d) => `${p} em ${d}`,
+    xReportTitle: n => `Relatório de latência e perdas: ${n}`,
     xLimits: "O ICMP pode ser limitado, e o caminho de volta pode diferir do de ida. São medições deste período, não um veredicto sobre a rede de ninguém.",
     xMeasured: (n, m, s) => `Medido em ${n} de ${m} locais durante ${s}.`, xMade: (z, when) => `smoketrace · ${z} · ${when}`,
     xOthers: "Como veem os locais", xFigures: "Números", xWhat: "O que foi medido", xPeriod: "Período", xYes: "sim", xNo: "não",
@@ -2082,7 +2093,7 @@ const PRINT_P = { ink: "#171717", ink2: "#3d3b36", ink3: "#5a5752", grid: "#e0dc
   smoke: "23, 23, 23", bars: { warn: "#8a5c00", crit: "#a84a08", down: "#8b1a10" }, routes: ["#2c6b8a", "#6d4bb0", "#1d7a5f", "#6f6b63"] };
 const STATUS_TXT = { ok: "--ok", warn: "--warn-ink", crit: "--down", down: "--down", stale: "--ink-3" };   // text colours at 4.5:1 or more
 const PRIV_NAME = /^[^.]+$|\.(local|lan|internal|home\.arpa)$/i;   // one label, or a zone that is not on the internet
-const IP4_IN = /(\d{1,3})[.-](\d{1,3})[.-](\d{1,3})[.-](\d{1,3})/g;
+const IP4_IN = /(?<!\d)(\d{1,3})[._-](\d{1,3})[._-](\d{1,3})[._-](\d{1,3})(?!\d)/g;   // dotted, dashed, underscored, zero-padded
 
 // private: RFC 1918, shared CGNAT space, loopback and link-local; the IPv6 equivalents; and the same inside ::ffff:
 function privIp(ip) {
@@ -2099,9 +2110,19 @@ function privIp(ip) {
   const first = parseInt(v.split(":")[0] || "0", 16);
   return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
 }
-// a name that carries one of the site addresses, or a private one, written with dots or with dashes
-const xLeaks = (s, siteIps) => siteIps.some(ip => s.includes(ip) || s.includes(ip.replace(/\./g, "-")))
-  || [...s.matchAll(IP4_IN)].some(m => privIp(m.slice(1).join(".")));
+// a name that carries one of the site addresses, or a private one, as ISPs write it: dotted, dashed, underscored,
+// zero-padded, and reversed the way a reverse name writes it (4.3.2.1 for 1.2.3.4)
+function xLeaks(s, siteIps) {
+  const low = s.toLowerCase();
+  if (siteIps.some(ip => ip.includes(":") && low.includes(ip.toLowerCase()))) return true;
+  const sites = new Set(siteIps.filter(ip => !ip.includes(":")).map(ip => ip.split(".").map(Number).join(".")));
+  return [...s.matchAll(IP4_IN)].some(m => {
+    const o = m.slice(1).map(Number);
+    if (o.some(n => n > 255)) return false;
+    const fwd = o.join("."), rev = [...o].reverse().join(".");
+    return sites.has(fwd) || sites.has(rev) || privIp(fwd) || privIp(rev);
+  });
+}
 const xNameBad = (name, siteIps) => PRIV_NAME.test(name.replace(/\.$/, "")) || xLeaks(name, siteIps);
 function hostOk(host, siteIps) {
   if (!host) return false;
@@ -2137,22 +2158,26 @@ function evidenceModel(snap, priv) {
   }));
   const pts = d.points.map(p => { const s = p[4] || []; return [p[0], p[1], p[2], p[3], s.length ? s[0] : null, s.length ? s[s.length - 1] : null]; });
   const nums = xs => xs.filter(v => v != null);
-  const meds = nums(pts.map(p => p[1])).sort((a, b) => a - b), losses = nums(pts.map(p => p[2]));
+  const medOf = xs => { const a = nums(xs).sort((p, q) => p - q); return a.length ? a[a.length >> 1] : null; };
+  const avgOf = xs => { const a = nums(xs); return a.length ? a.reduce((p, q) => p + q, 0) / a.length : null; };
   let since = null;
-  for (let i = pts.length - 1; i >= 0 && pts[i][2] > 0; i--) since = pts[i][0];   // the run of loss that runs up to now
+  for (let i = pts.length - 1; i >= 0 && pts[i][2] > 0; i--) since = pts[i][0];   // loss that runs up to the latest point
+  const run = since == null ? null : pts.filter(p => p[0] >= since);
   const nowH = tr.cur.hops.map(h => hop(h, tr)), beforeH = tr.prev ? tr.prev.hops.map(h => hop(h, tr)) : null;
-  const origin = tr.cur.origin ?? null;
-  const loss = losses.length ? losses.reduce((a, b) => a + b, 0) / losses.length : null;
+  const origin = run ? (tr.cur.origin ?? null) : null;     // where the loss starts: said only while the loss is still going on
+  const last = tr.cur.hops.reduce((a, h) => !a || h.ttl > a.ttl ? h : a, null);
+  const reached = !!last?.ip && last.ip === d.target.host;  // the last hop of this route is the target itself
   return {
     v: 1, privacy: priv, made: Math.floor(Date.now() / 1000), tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     target: {
       name: !priv || (hostPub && !xLeaks(T.name, siteIps)) ? T.name : t("xTarget"),
       group: priv ? alias(groupMap, "xGroupN", T.group) : T.group, probe: T.probe,
       host: !priv || hostPub ? T.host : null,
-      status: tgt?.status ?? null, median: meds.length ? meds[meds.length >> 1] : null, usual: T.baseline ?? null,
-      loss, since, lossWarn: d.loss_warn, lossCrit: d.loss_crit,
-      lossAt: loss > 0 && origin != null ? nowH.find(h => h.ttl === origin) || null : null,   // where the loss starts
-      hop1Loss: nowH.find(h => h.ttl === 1)?.loss ?? null,
+      status: tgt?.status ?? null, usual_ms: T.baseline ?? null, lossWarn: d.loss_warn, lossCrit: d.loss_crit,
+      period_median_ms: medOf(pts.map(p => p[1])), period_loss_pct: avgOf(pts.map(p => p[2])),
+      loss_since: run ? { since, median_ms: medOf(run.map(p => p[1])), loss_pct: avgOf(run.map(p => p[2])), no_reply: run.every(p => p[1] == null) } : null,
+      lossAt: origin != null ? nowH.find(h => h.ttl === origin) || null : null,
+      hop1Loss: nowH.find(h => h.ttl === 1)?.loss ?? null, reached,
       hops: { now: nowH, before: beforeH, route: tr.cur.label, routeBefore: tr.prev?.label ?? null, at: tr.cur.ts },
     },
     period: { from: d.from, to: d.to, bucket: d.bucket, pings: d.pings },
@@ -2165,24 +2190,34 @@ function evidenceModel(snap, priv) {
 const addrOf = h => h.kind === "private" ? t("xPrivate") : h.kind === "hidden" ? t("xHidden") : h.kind === "silent" ? t("noReply") : h.ip;
 const sitesReporting = M => ({ n: M.sites.filter(s => s.status).length, ok: M.sites.filter(s => s.status === "ok").length, total: M.sites.length });
 const periodText = M => `${t("cellAt", at(M.period.from), at(M.period.to))} (${dur(M.period.to - M.period.from)})`;
-// four figures, as the card, the report and the Markdown all state them: [label, value, detail]
+// four figures, as the card, the report and the Markdown all state them: [label, value, detail]. While loss is still going
+// on, the first two are for the stretch since it began, and the period's own figures sit under the loss
 function figures(M) {
-  const T = M.target, c = sitesReporting(M);
+  const T = M.target, c = sitesReporting(M), O = T.loss_since, span = dur(M.period.to - M.period.from);
+  const usual = T.usual_ms != null ? t("base", msU(T.usual_ms)) : t("noBase");
+  const seen = [t("seenFrom"), `${c.ok}/${c.total}`, t("xOk")];
+  if (!O) return [
+    [t("cMedian"), msU(T.period_median_ms), usual],
+    [t("cLoss"), pct(T.period_loss_pct), t("xAvgLoss")],
+    [t("xSince"), "—", t("xNoLoss")], seen];
   return [
-    [t("cMedian"), T.median == null ? "—" : msU(T.median), T.usual != null ? t("base", msU(T.usual)) : t("noBase")],
-    [t("cLoss"), pct(T.loss), t("xAvgLoss")],
-    T.since ? [t("xSince"), at(T.since), t("forDur", dur(M.period.to - T.since))] : [t("xSince"), "—", t("xNoLoss")],
-    [t("seenFrom"), `${c.ok}/${c.total}`, t("xOk")],
-  ];
+    [t("xMedianSince", at(O.since)), O.no_reply ? t("noReply") : msU(O.median_ms), usual],
+    [t("xLossSince", at(O.since)), pct(O.loss_pct), t("xOverPeriod", pct(T.period_loss_pct), span)],
+    [t("xSince"), at(O.since), t("forDur", dur(M.period.to - O.since))], seen];
 }
-// what the period shows, in plain sentences: the card and the report and the Markdown all say these
+// what the period shows, in plain sentences: the card and the report and the Markdown all say these. Each is said only
+// when it was measured; the route is said to reach the target only when its last hop is the target
 function findings(M) {
-  const T = M.target, out = [], h = T.lossAt, now = T.hops.now, c = sitesReporting(M);
-  if (h) {
-    out.push(t("xLossAt", h.ttl, [addrOf(h), h.as, h.name].filter(Boolean).map(s => ` · ${s}`).join("")));
-    if (T.hop1Loss != null) out.push(t("xHop1", pct(T.hop1Loss)));
-  } else out.push(T.loss > 0 ? t("xNoOrigin") : t("xClean"));
-  if (now.some((x, i) => x.loss > 0 && i < now.length - 1 && now.slice(i + 1).every(y => !y.loss)))   // a middle hop alone
+  const T = M.target, out = [], h = T.lossAt, now = T.hops.now, c = sitesReporting(M), O = T.loss_since;
+  if (T.period_loss_pct == null) out.push(t("xNoData"));
+  else if (O) {
+    if (h) {
+      out.push(t("xLossAt", h.ttl, [addrOf(h), h.as, h.name].filter(Boolean).map(s => ` · ${s}`).join("")));
+      if (T.hop1Loss != null) out.push(t("xHop1", pct(T.hop1Loss)));
+    } else out.push(t("xNoOrigin"));
+  } else out.push(T.period_loss_pct > 0 ? t("xPastLoss") : t("xClean"));
+  if (T.reached) out.push(t("xReached"));
+  if (O && now.some((x, i) => x.loss > 0 && i < now.length - 1 && now.slice(i + 1).every(y => !y.loss)))   // a middle hop alone
     out.push(t("xRateLimit"));
   out.push(t("xLimits"), t("xMeasured", c.n, c.total, dur(M.period.to - M.period.from)));
   return out;
@@ -2271,9 +2306,28 @@ function drawCard(cv, M) {
     put(value, x, 208, F(500, 36), C.ink, 250);
     put(sub, x, 236, F(400, 15), C.ink3, 250);
   });
-  // the chart, with loss under it and the route strip
+  // the lower block is measured first, so the chart takes the height left above it and nothing overlaps
+  const RANK = { down: 0, crit: 1, warn: 2, stale: 3, ok: 4 };
+  const SW = 300, SX = XR - SW, LW = SX - X0 - 36, limitsTxt = t("xLimits");
+  const place = (items, width) => {                        // wrapped lines, each with its offset from the block's top
+    const rows = []; let off = 0;
+    for (const it of items) {
+      g.font = it.font;
+      for (const ln of wrap(it.s, width)) { rows.push({ ...it, s: ln, dy: off }); off += it.lh; }
+      off += it.gap || 0;
+    }
+    return { rows, h: off };
+  };
+  const sitesSorted = [...M.sites].sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5));   // worst first
+  const shown = sitesSorted.slice(0, 4), more = sitesSorted.length - shown.length;
+  const left = place(findings(M).filter(s => s !== limitsTxt).map((s, i) => ({ s, font: i ? F(400, 16) : F(500, 18), col: i ? C.ink2 : C.ink, lh: 24, gap: 4 })), LW);
+  const sitesH = 24 + shown.length * 22 + (more > 0 ? 22 : 0);
+  const lim = place([{ s: limitsTxt, font: F(400, 14), col: C.ink3, lh: 18 }], CW);
+  const limTop = 646 - lim.h, blockTop = limTop - 14 - Math.max(left.h, sitesH);
+  const chartH = Math.max(180, Math.min(262, blockTop - 246));
+  // the chart: the latency, the loss and the route strips
   g.save(); g.translate(X0, 252);
-  const G = chartGeom(M, CW, 262), line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
+  const G = chartGeom(M, CW, chartH), line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
   g.lineWidth = 1; g.font = MONO(12); g.textBaseline = "middle";
   for (const k of G.yTicks) { g.strokeStyle = C.grid; line(G.x0, k.y, G.x1, k.y); g.fillStyle = C.ink3; g.textAlign = "right"; g.fillText(k.label, G.x0 - 8, k.y); }
   for (const r of G.smoke) { g.fillStyle = `rgba(${C.smoke}, .12)`; g.fillRect(r.x, r.y, r.w, r.h); }
@@ -2291,26 +2345,16 @@ function drawCard(cv, M) {
   g.textAlign = "center";
   for (const k of G.xTicks) { g.strokeStyle = C.axis; line(k.x, G.routeT + G.routeH + 2, k.x, G.routeT + G.routeH + 6); g.fillText(k.label, k.x, G.axisY); }
   g.restore();
-  // what the period shows, and how the sites see it
-  const L = findings(M), bottom = L.slice(-2);
-  let y = 546;
-  g.font = F(500, 18);
-  L.slice(0, -2).forEach((s, i) => {
-    g.font = i ? F(400, 16) : F(500, 18); g.fillStyle = i ? C.ink2 : C.ink; g.textAlign = "left";
-    for (const ln of wrap(s, 600)) { g.fillText(ln, X0, y); y += 24; }
-    y += 4;
+  // the lower block: what the period shows on the left, the sites on the right, the limits under both, the footer last
+  left.rows.forEach(r => put(r.s, X0, blockTop + r.dy + 16, r.font, r.col, LW));
+  put(t("xOthers"), SX, blockTop + 16, F(500, 15), C.ink2, SW);
+  shown.forEach((s, i) => {
+    const yy = blockTop + 24 + i * 22 + 16;
+    put(s.name, SX, yy, F(500, 16), C.ink, SW - 120);
+    put(s.status ? t(s.status) : "—", XR, yy, F(600, 16), cssv(STATUS_TXT[s.status] || "--ink-3"), 110, "right");
   });
-  const SX = X0 + 680, SW = CW - 680;
-  put(t("xOthers"), SX, 552, F(500, 15), C.ink2, SW);
-  M.sites.slice(0, 4).forEach((s, i) => {
-    const yy = 580 + i * 26;
-    put(s.name, SX, yy, F(500, 17), C.ink, SW - 150);
-    put(s.status ? t(s.status) : "—", XR, yy, F(600, 17), cssv(STATUS_TXT[s.status] || "--ink-3"), 140, "right");
-  });
-  g.font = F(400, 14); g.fillStyle = C.ink2; g.textAlign = "left";
-  let fy = 630;
-  for (const ln of wrap(bottom[0], CW)) { g.fillText(ln, X0, fy); fy += 18; }
-  put(bottom[1], X0, 664, F(400, 14), C.ink3, 700);
+  if (more > 0) put(t("xMore", more), SX, blockTop + 24 + shown.length * 22 + 16, F(400, 14), C.ink3, SW);
+  lim.rows.forEach(r => put(r.s, X0, limTop + r.dy + 14, r.font, r.col, CW));
   put(t("xMade", M.tz, at(M.made, fDT)), XR, 664, F(400, 14), C.ink3, 440, "right");
 }
 
@@ -2326,16 +2370,17 @@ function svgChart(G, P) {
     s += `<rect x="${r.x}" y="${G.routeT}" width="${r.w}" height="${G.routeH}" fill="${col}" fill-opacity=".26"/><rect x="${r.x}" y="${G.routeT}" width="${r.w}" height="2" fill="${col}"/>`;
     if (r.w >= 16) s += `<text x="${r.x + r.w / 2}" y="${G.routeT + G.routeH / 2}" text-anchor="middle" dominant-baseline="middle" font-weight="600" fill="${P.ink}">${esc(r.label)}</text>`;
   }
+  s += `<text x="${G.x0 - 8}" y="${G.lossT + G.lossH / 2}" text-anchor="end" dominant-baseline="middle" fill="${P.ink3}">${esc(t("lossAxis"))}</text>` + `<text x="${G.x0 - 8}" y="${G.routeT + G.routeH / 2}" text-anchor="end" dominant-baseline="middle" fill="${P.ink3}">${esc(t("routeAxis"))}</text>`;
   s += `<line x1="${G.x0}" x2="${G.x1}" y1="${G.yBot + .5}" y2="${G.yBot + .5}" stroke="${P.axis}"/>`;
   for (const k of G.xTicks) s += `<text x="${k.x}" y="${G.axisY}" text-anchor="middle" dominant-baseline="middle" fill="${P.ink3}">${esc(k.label)}</text>`;
   return s + "</svg>";
 }
 function reportHtml(M, ticket) {
   const T = M.target, P = PRINT_P, G = chartGeom(M, 680, 240), e = esc;
-  const tbl = (head, rows, numCols = []) => `<table><thead><tr>${head.map((h, i) => `<th${numCols.includes(i) ? ' class="n"' : ""}>${e(h)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${numCols.includes(i) ? ' class="n"' : ""}>${e(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const tbl = (head, rows, numCols = []) => `<div class="tb"><table><thead><tr>${head.map((h, i) => `<th${numCols.includes(i) ? ' class="n"' : ""}>${e(h)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${numCols.includes(i) ? ' class="n"' : ""}>${e(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
   const sites = sitesTable(M);
-  return `<h1>${e(t("xTitle", T.name))}</h1>
+  return `<h1>${e(t("xReportTitle", T.name))}</h1>
     <p>${e([T.group, T.probe.toUpperCase(), T.host].filter(Boolean).join(" · "))}</p>
     <p>${e(t("xPeriod"))}: ${e(periodText(M))}${ticket ? ` · <b>${e(t("xTicket"))}:</b> ${e(ticket)}` : ""}</p>
     <div class="fig">${figures(M).map(([k, v, s]) => `<div><span>${e(k)}</span><b>${e(v)}</b><small>${e(s)}</small></div>`).join("")}</div>
@@ -2344,9 +2389,9 @@ function reportHtml(M, ticket) {
     ${tbl(HOP_HEAD(), hopRows(M).map(r => [r.ttl, ...r.cells]), [0, 4, 5, 7])}
     <h2>${e(t("sitesNav"))}</h2>
     ${tbl(sites.head, sites.rows)}
-    <h2>${e(t("xWhat"))}</h2>
+    <div class="end"><h2>${e(t("xWhat"))}</h2>
     <ul>${findings(M).map(s => `<li>${e(s)}</li>`).join("")}</ul>
-    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))} · ${e(M.privacy ? t("xPrivOn") : t("xPrivOff"))}</p>`;
+    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))} · ${e(M.privacy ? t("xPrivOn") : t("xPrivOff"))}</p></div>`;
 }
 
 // ---------- text for a ticket, and the data as files ----------
@@ -2355,7 +2400,7 @@ const mdTable = (head, rows) => [`| ${head.map(mdCell).join(" | ")} |`, `|${head
   ...rows.map(r => `| ${r.map(mdCell).join(" | ")} |`)].join("\n");
 function mdText(M, ticket) {
   const sites = sitesTable(M), hops = hopRows(M);
-  return [`# ${t("xTitle", M.target.name)}`, "",
+  return [`# ${t("xReportTitle", M.target.name)}`, "",
     `- ${t("xPeriod")}: ${periodText(M)}`, ...(ticket ? [`- ${t("xTicket")}: ${ticket}`] : []),
     `- ${t("xPrivState")}: ${M.privacy ? t("xYes") : t("xNo")}`, "",
     `## ${t("xFigures")}`, "", ...figures(M).map(([k, v, s]) => `- ${k}: ${v} (${s})`), "",
