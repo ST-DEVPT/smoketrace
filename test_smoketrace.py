@@ -2119,6 +2119,7 @@ def test_alert_rules_count_rounds_and_know_stale_and_first_looks():
         look(alerts, db, 2)                      # one crit round, ok before: not yet
         assert sent == []
         look(alerts, db, 2)                      # the same round checked again: still not yet
+        assert sent == []
         put(db, 3, CRIT)
         look(alerts, db, 3)
         look(alerts, db, 3)                      # the same round twice: one alert
@@ -2218,14 +2219,16 @@ def test_alert_routes_ignore_an_outage_and_need_two_rounds():
         look(alerts, db, 1)
         put(db, 2, OK, short)
         look(alerts, db, 2)
-        put(db, 3, OK, A_ROUTE)
-        look(alerts, db, 3)
-        assert sent == []
-        put(db, 4, OK, B_ROUTE)
-        look(alerts, db, 4)                      # one round of a new route: not yet
+        put(db, 3, OK, short)
+        look(alerts, db, 3)                      # two rounds of a trace that stopped early: still no change
+        put(db, 4, OK, A_ROUTE)
+        look(alerts, db, 4)
         assert sent == []
         put(db, 5, OK, B_ROUTE)
-        look(alerts, db, 5)
+        look(alerts, db, 5)                      # one round of a new route: not yet
+        assert sent == []
+        put(db, 6, OK, B_ROUTE)
+        look(alerts, db, 6)
         assert [e["kind"] for e in sent] == ["route"]
 
 
@@ -2243,7 +2246,9 @@ def test_source_alerts_keep_their_state_in_the_table():
         restarted.sources(db, T0 + 4 * 300)      # still quiet after a restart: not again
         assert after == []
         st.store(db, *st.round_rows("porto", T0 + 5 * 300, {"t": OK}, {}), T0 + 5 * 300)
-        restarted.sources(db, T0 + 5 * 300)
+        back = st.Alerter(webhook="http://127.0.0.1:9/none")   # a restart while porto is back: that is alerted
+        back.send = lambda ev: after.append(ev)
+        back.sources(db, T0 + 5 * 300)
         assert [e["title"] for e in after] == ["Agent porto is back"]
 
 
