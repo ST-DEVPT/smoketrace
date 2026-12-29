@@ -329,7 +329,11 @@ with sync_playwright() as p:
 
     # b. 250 cards wanted: asked in batches of at most 120, all of them
     pg.evaluate("window.__minis = []; for (let i = 0; i < 250; i++) wantMinis.add('fake-' + i); fetchMinis();")
-    pg.wait_for_timeout(1200)
+    for _ in range(150):                 # the batches go one after another: wait for all of them, not for a time
+        if pg.evaluate("wantMinis.size === 0 && __minis.length > 0"):
+            break
+        pg.wait_for_timeout(100)
+    pg.wait_for_timeout(200)
     sizes = pg.evaluate("__minis.map(u => decodeURIComponent(u.split('ids=')[1]).split(',').length)")
     check("cards: 250 wanted, asked in batches of 120 or fewer, all 250 asked", sum(sizes) == 250 and max(sizes) <= 120 and pg.evaluate("wantMinis.size") == 0, sizes)
 
