@@ -1158,6 +1158,84 @@ def test_a_database_error_leaves_the_round_for_the_next_pull():
             agent_srv.server_close()
 
 
+def test_an_ack_from_the_future_is_sent_once_and_never_kept():
+    """A pulled agent whose clock ran a day ahead sends rounds a day ahead, then normal ones. The server sends that
+    ack once and keeps nothing from the future; a restart reads the kept ack from meta and does not ask again."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        now = int(time.time()) // st.STEP * st.STEP
+        ahead, n = now + 86400, lambda ts, v: {"ts": ts, "pings": {"t": [v]}, "traces": {}}
+        rounds, asks = [n(now - 600, 1.0)], []
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks))
+        agent = {"token": TOKEN, "url": agent_url}
+        try:
+            st.pull_agent(db, "office", agent)
+            assert asks == [0] and st.PULL_ACK["office"] == now - 600, asks
+            st.PULL_ACK.clear()                          # as after a restart: the ack comes back from meta
+            rounds[:] = [n(now - 300, 2.0)]
+            st.pull_agent(db, "office", agent)
+            assert asks == [0, now - 600] and st.PULL_ACK["office"] == now - 300, asks
+            rounds[:] = [n(ahead, 9.0), n(now, 3.0)]
+            st.pull_agent(db, "office", agent)
+            assert asks == [0, now - 600, now - 300, ahead], asks      # ahead is sent once, in the next request
+            assert st.PULL_ACK["office"] == 0
+            rounds[:] = [n(now + 300, 4.0)]
+            st.pull_agent(db, "office", agent)
+            assert asks[-1] == 0 and st.PULL_ACK["office"] == now + 300, asks   # the third pull after it: not ahead
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='office' AND target='t' ORDER BY ts").fetchall()
+                assert [r[0] for r in rows] == [now - 600, now - 300, now, now + 300], rows   # the future one is not
+        finally:
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_a_clock_that_ran_ahead_and_was_corrected_loses_no_rounds():
+    """The agent's clock ran a day ahead, stamped a round a day ahead, then was corrected. That round is dropped
+    by the agent; the rounds behind it reach the server and no ack from the future is ever kept."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        srv.shutdown()
+        srv.server_close()
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        ticks, orig = [], st.every_round
+        st.every_round = lambda fn: ticks.append(fn)
+        try:
+            threading.Thread(target=st.run_listener,
+                             args=(f"127.0.0.1:{port}", "pull-" + TOKEN,
+                                   lambda targets, ts: {t["id"]: [7.0] * 20 for t in targets},
+                                   lambda t, ts: [hop(1, "10.0.0.9")]), daemon=True).start()
+            for _ in range(50):
+                if ticks:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.3)
+            agent = {"token": "pull-" + TOKEN, "url": f"http://127.0.0.1:{port}"}
+            st.Handler.agents["office"] = agent
+            st.pull_agent(db, "office", agent)                    # the agent learns its targets
+            now = int(time.time()) // 300 * 300
+            ticks[0](now + 86400)                                  # stamped while the clock ran a day ahead
+            ticks[0](now - 600)
+            ticks[0](now - 300)
+            st.pull_agent(db, "office", agent)
+            ticks[0](now)
+            st.pull_agent(db, "office", agent)
+            with st.db_open(db) as c:
+                rows = c.execute("SELECT ts FROM ping WHERE source='office' AND target='t' ORDER BY ts").fetchall()
+            assert [r[0] for r in rows] == [now - 600, now - 300, now], rows
+            assert st.PULL_ACK["office"] == now <= int(time.time()) + 300, st.PULL_ACK
+        finally:
+            st.every_round = orig
+            st.Handler.agents.pop("office", None)
+            st.PULL_ACK.clear()
+
+
 def test_outbound_never_follows_a_redirect():
     """A redirected POST or token request is an error, never a second request to the place it points at."""
     seen = []

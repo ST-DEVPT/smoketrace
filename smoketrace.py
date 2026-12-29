@@ -1800,6 +1800,12 @@ def run_listener(listen, token, ping_fn, trace_fn):
                     ack = _int(body.get("ack") or 0, 0, 2 ** 40)
                     while state["backlog"] and state["backlog"][0]["ts"] <= ack:
                         state["backlog"].popleft()      # the server has these: drop them only now
+                    # a round stamped ahead of this clock was stamped by a clock that was wrong: it is dropped, not
+                    # sent (the server would never take it, and it would hold back the rounds behind it)
+                    kept = deque(r for r in state["backlog"] if r["ts"] <= int(time.time()) + STEP)
+                    if len(kept) < len(state["backlog"]):
+                        log(f"dropped {len(state['backlog']) - len(kept)} round(s) stamped ahead of this clock")
+                    state["backlog"] = kept
                     rounds = list(state["backlog"])[:PULL_BATCH]
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 return self.reply(400, json.dumps({"error": str(e)}).encode())
@@ -1848,8 +1854,34 @@ def pull_agent(path, name, agent):
         PULL_LOCKS[name].release()
 
 
+def sane_ts(v):
+    """v as a round time or ack: a whole number of seconds since the epoch, else None."""
+    try:
+        return _int(v, 0, 2 ** 40)
+    except ValueError:
+        return None
+
+
+def pull_ack_of(path, name):
+    """The ack to send an agent first: the one kept in meta (a restart does not ask for its rounds again). A value
+    above now + STEP is a bad clock's leftover, dropped."""
+    if name not in PULL_ACK:
+        with db_open(path) as c:
+            row = c.execute("SELECT v FROM meta WHERE k=?", (f"pull_ack:{name}",)).fetchone()
+        ack = sane_ts(int(row[0])) if row and row[0] and row[0].isdigit() else None
+        PULL_ACK[name] = ack if ack is not None and ack <= int(time.time()) + STEP else 0
+    return PULL_ACK[name]
+
+
+def remember_ack(path, name, ack):
+    if PULL_ACK.get(name) != ack:
+        with db_open(path) as c:
+            c.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"pull_ack:{name}", str(ack)))
+        PULL_ACK[name] = ack
+
+
 def pull_rounds(path, name, agent):
-    ack = PULL_ACK.get(name, 0)
+    ack = pull_ack_of(path, name)
     for _ in range(AGENT_BACKLOG // PULL_BATCH + 1):
         mine = targets_for(name)
         body = {**steps(), "ack": ack, "targets": [agent_view(t) for t in mine]}
@@ -1858,6 +1890,7 @@ def pull_rounds(path, name, agent):
                                               "Content-Type": "application/json", "User-Agent": "smoketrace"})
         try:
             with OPENER.open(req, timeout=30) as r:
+                now = int(time.time())
                 got = read_json(r, 64 << 20)
             rounds = got["rounds"]
         except urllib.error.HTTPError as e:
@@ -1869,22 +1902,34 @@ def pull_rounds(path, name, agent):
             return
         note_site(path, name, site_ip(got.get("ip")))
         AGENT_VERSIONS[name] = got.get("version") if VERSION_RE.fullmatch(str(got.get("version"))) else None
-        now, ids = int(time.time()), {t["id"] for t in mine}
+        ids, batch, stored = {t["id"] for t in mine}, 0, True
         for r in rounds if isinstance(rounds, list) else []:
+            # every round the agent sent is acknowledged, the bad ones too (they would be refused again), but
+            # never one from the future: that one is kept out of the ack and kept unacknowledged
+            raw = sane_ts(r.get("ts")) if isinstance(r, dict) else None
             try:
                 ts, pings, traces, dropped = clean_round(r, ids, now)
-                store(path, *round_rows(name, ts, pings, traces), now)
-                if dropped:
-                    log(f"from {name}'s round {ts}, left out: {'; '.join(dropped[:5])}")
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 log(f"rejected a round from {name}: {e}")
-            if isinstance(r, dict) and isinstance(r.get("ts"), int):
-                ack = max(ack, r["ts"])
-        PULL_ACK[name] = ack
-        if rounds:
-            ALERTS.check(path, name)
-        if len(rounds) < PULL_BATCH:
+            else:
+                try:
+                    store(path, *round_rows(name, ts, pings, traces), now)
+                except Exception as e:      # a database error: the rounds from here are pulled again next time
+                    log(f"cannot store a round from {name}, it is pulled again next time: {e!r}")
+                    stored = False
+                    break
+                ALERTS.check(path, name)    # after each round, so a batch counts as the rounds it holds
+                if dropped:
+                    log(f"from {name}'s round {ts}, left out: {'; '.join(dropped[:5])}")
+            if raw is not None:
+                batch = max(batch, raw)
+        # the ack is this answer's own rounds only; ahead of now + STEP it is sent once more, never kept
+        cap = now + STEP
+        ack = batch
+        remember_ack(path, name, batch if batch <= cap else 0)
+        if not stored or (len(rounds) < PULL_BATCH and batch <= cap):
             return
+
 
 
 # ---------- queries ----------
