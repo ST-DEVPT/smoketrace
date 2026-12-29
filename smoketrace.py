@@ -830,10 +830,10 @@ class Lossy:
 ROUNDS = itertools.count(int(time.time()) // STEP)     # ponytail: one count per process; the server and an agent run one collector each
 
 
-def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None):
+def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None, on_pings=None):
     """Latency and traceroutes go out together, so both describe the same minutes; with many targets only
-    some are traced each round (trace_plan). -> ({target id: rtts} or None when the latency probe itself
-    failed, {target id: hops})"""
+    some are traced each round (trace_plan). on_pings(pings) runs as soon as the latency is measured, while the
+    traces are still going. -> ({target id: rtts} or None when the latency probe itself failed, {target id: hops})"""
     traced = trace_plan(targets, ts, lossy, next(ROUNDS) if turn is None else turn)
     with ThreadPoolExecutor(max_workers=trace_workers(len(traced))) as pool:
         futs = {t["id"]: pool.submit(trace_fn, t, ts) for t in traced}
@@ -842,6 +842,8 @@ def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None):
         except Exception as e:      # collector failure: leave a gap, never fake 100 % loss
             log(f"latency probe failed: {e}")
             pings = None
+        if on_pings and pings is not None:
+            on_pings(pings)
         traces = {}
         for tid, f in futs.items():
             try:
@@ -1902,9 +1904,15 @@ def collector(path, source, targets_fn, ping_fn, trace_fn, before=lambda: None, 
 
     def one(ts):
         before()
-        pings, traces = probe_round(targets_fn(), ts, ping_fn, trace_fn, lossy.fresh)
+
+        def early(pings):          # the pings are on disk before the traces end: the first chart needs no mtr
+            try:
+                store(path, *round_rows(source, ts, pings, {}), ts)
+            except Exception as e:  # the full write below still happens
+                log(f"round {ts}: storing the pings early failed: {e}")
+        pings, traces = probe_round(targets_fn(), ts, ping_fn, trace_fn, lossy.fresh, on_pings=early)
         lossy.update(pings)
-        store(path, *round_rows(source, ts, pings, traces), ts)
+        store(path, *round_rows(source, ts, pings, traces), ts)     # the same rows again: INSERT OR REPLACE
         after(ts)
     every_round(one)
 

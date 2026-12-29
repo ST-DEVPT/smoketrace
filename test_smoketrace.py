@@ -2737,6 +2737,28 @@ def test_a_round_that_took_less_than_a_step_from_its_real_start_is_not_reported(
     assert ran == [300] and not any("took" in x for x in lines), lines
 
 
+def test_pings_are_handed_over_before_the_traces_end():
+    """A round's pings reach on_pings while mtr is still running: a trace that waits for that does not time out,
+    and the traces still come back, unchanged, once they end."""
+    saved = st.STEP
+    st.STEP = 300
+    stored, seen = threading.Event(), []
+    try:
+        def slow_trace(t, ts):
+            assert stored.wait(5), "the pings were not handed over while the trace ran"
+            return [{"hop": 1, "ip": "192.0.2.1", "loss": 0.0}]
+
+        def on_pings(pings):
+            seen.append(pings)
+            stored.set()
+        pings, traces = st.probe_round([{"id": "a", "host": "192.0.2.1", "probe": "icmp"}], 600,
+                                       lambda targets, ts: {"a": [1.0, 2.0]}, slow_trace, on_pings=on_pings)
+    finally:
+        st.STEP = saved
+    assert seen == [{"a": [1.0, 2.0]}] and pings == {"a": [1.0, 2.0]}, (seen, pings)
+    assert list(traces) == ["a"] and traces["a"][0]["ip"] == "192.0.2.1", traces
+
+
 def child_that_stops_itself(body, after):
     """A python child that runs body, and sends itself SIGTERM once after() says it is up: the same handler a real
     SIGTERM reaches, on every OS (_thread.interrupt_main runs a Python handler; Windows has SIGTERM as a name)."""
