@@ -755,6 +755,7 @@ def test_outbound_never_follows_a_redirect():
 
     class Moved(Elsewhere):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))    # read first: Windows resets an unread one
             self.send_response(302)
             self.send_header("Location", elsewhere)
             self.send_header("Content-Length", "0")
@@ -1119,9 +1120,81 @@ def test_wrong_passwords_one_a_second():
             assert sorted(codes) == [401] + [429] * 5, codes                 # six at the same moment: one guess
         finally:
             st.PASSWORD = None
-            st.LOGIN_FAIL["at"] = 0.0
+            st.LOGIN_FAIL.clear()
             srv.shutdown()
             srv.server_close()
+
+
+def test_sign_in_limits_each_address_on_its_own():
+    """A wrong password blocks that address (behind a trusted proxy, its client), never another one."""
+    import email.message
+    import types
+    assert st.login_key("2001:db8:1:2::5") == st.login_key("2001:db8:1:2:ffff::9")         # one /64
+    assert st.login_key("2001:db8:1:3::5") != st.login_key("2001:db8:1:2::5")
+    assert [st.login_block(n) for n in range(1, 13)] == [1, 1, 1, 1, 1, 2, 4, 8, 16, 30, 30, 30]
+
+    def asked(peer, *forwarded):
+        h = email.message.Message()
+        for f in forwarded:
+            h["X-Forwarded-For"] = f
+        return st.Handler.client_ip(types.SimpleNamespace(client_address=(peer, 1), headers=h))
+    assert asked("127.0.0.1") == "127.0.0.1"
+    assert asked("127.0.0.1", "203.0.113.5") == "203.0.113.5"                 # the proxy's client
+    assert asked("127.0.0.1", "10.9.9.9, 203.0.113.5") == "203.0.113.5"       # the leftmost one is a forgery
+    assert asked("203.0.113.77", "198.51.100.1") == "203.0.113.77"            # an untrusted peer is not believed
+
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        st.PASSWORD = "correct horse"
+
+        def attempt(client, password, headers=None):
+            req = urllib.request.Request(url + "/login", data=f"password={password}".encode(),
+                                         headers={"X-Forwarded-For": client, **(headers or {})})
+            return st.OPENER.open(req, timeout=5)
+        try:
+            first = threading.Thread(target=lambda: expect_http(401, lambda: attempt("203.0.113.5", "wrong")))
+            first.start()                                                      # A's wrong guess, still being answered
+            time.sleep(0.3)
+            expect_http(429, lambda: attempt("203.0.113.5", "correct horse"))  # A: blocked for a second, even right
+            expect_http(303, lambda: attempt("203.0.113.9", "correct horse"))  # B: signs in at once
+            first.join()
+            expect_http(403, lambda: attempt("203.0.113.9", "x", {"Sec-Fetch-Site": "cross-site"}))
+            assert len(st.LOGIN_FAIL) == 1                                     # the refused one was not counted
+        finally:
+            st.PASSWORD = None
+            st.LOGIN_FAIL.clear()
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_the_sample_values_are_refused():
+    try:
+        st.parse_agents("porto=paste-a-long-random-token", "local")
+        raise AssertionError("a sample token must be refused")
+    except SystemExit as e:
+        assert "sample" in str(e)
+    assert "porto" in st.parse_agents("porto=" + TOKEN, "local")
+
+
+def test_the_sample_password_stops_the_server_unless_allowed():
+    saved = st.shutil.which, sys.argv, os.environ.get("PASSWORD"), st.PASSWORD
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            st.shutil.which = lambda b: "/usr/bin/" + b          # fping and mtr are not needed to get this far
+            os.environ["PASSWORD"] = "change-me"
+            sys.argv = ["smoketrace.py", "--db", str(Path(d, "s.db")), "--targets", str(Path(d, "nowhere.ini"))]
+            try:
+                st.main()
+                raise AssertionError("served with the sample password")
+            except SystemExit as e:
+                assert "change-me" in str(e), e
+            # (the allowed start is not run here: it would open the database and the server)
+        finally:
+            st.shutil.which, sys.argv, st.PASSWORD = saved[0], saved[1], saved[3]
+            if saved[2] is None:
+                os.environ.pop("PASSWORD", None)
+            else:
+                os.environ["PASSWORD"] = saved[2]
 
 
 def test_all_lines_up_its_sites():

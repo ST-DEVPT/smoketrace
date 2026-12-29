@@ -42,7 +42,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -265,6 +265,8 @@ def parse_agents(spec, local):
             raise SystemExit(f"AGENTS: {name!r} must be a name of letters, digits, _ and - other than {local!r}")
         if len(token) < 16:
             raise SystemExit(f"AGENTS: the token for {name!r} must be at least 16 characters")
+        if token.startswith("paste-"):
+            raise SystemExit(f"AGENTS: the token for {name!r} is the sample from the example files: make your own")
         if url and not url.startswith(("http://", "https://")):
             raise SystemExit(f"AGENTS: the address of {name!r} must start with http:// or https://")
         agents[name] = {"token": token, "url": url or None}
@@ -2310,8 +2312,11 @@ FONTS = {"/fonts/archivo.woff2": "archivo.woff2", "/fonts/plex-mono-400.woff2": 
 
 # ---------- sign-in ----------
 
-LOGIN_FAIL = {"at": 0.0}    # when a wrong password last came in: guesses go one a second, whoever sends them
+LOGIN_FAIL = OrderedDict()  # address -> (wrong passwords, blocked until): the last LOGIN_ADDRESSES addresses only
+LOGIN_ADDRESSES = 4096
 LOGIN_LOCK = threading.Lock()
+TRUSTED_NETS = tuple(ipaddress.ip_network(x) for x in ("127.0.0.1/32", "::1/128"))   # TRUSTED_PROXIES, set by main()
+PROXY_HINT = [False]        # logged once: a proxy that is not trusted sends X-Forwarded-For
 SESSION_SALT = os.urandom(32)   # main() replaces it with the key kept in the database (load_sessions)
 REVOKED = {}                    # jti -> expiry, for sessions signed out: they are refused until they would expire
 SESSION_RE = re.compile(r"([0-9]{1,12})\.([0-9a-f]{32})\.[0-9a-f]{64}")
@@ -2343,6 +2348,22 @@ def session_claims(cookie_header):
     if m and hmac.compare_digest(session_value(int(m[1]), m[2]), morsel.value):
         return int(m[1]), m[2]
     return None
+
+
+def login_key(ip):
+    """What a guesser is counted as: one address, or an IPv6 /64, which is one customer's network."""
+    a = ipaddress.ip_address(ip)
+    return str(ipaddress.ip_network(f"{a}/64", strict=False)) if a.version == 6 else str(a)
+
+
+def login_block(n):
+    """Seconds a sign-in is refused after the n-th wrong password: one for the first five, then doubling to 30."""
+    return min(30, 2 ** max(0, n - 5))
+
+
+def trusted(ip, nets=None):
+    a = ipaddress.ip_address(ip)
+    return any(a in n for n in (TRUSTED_NETS if nets is None else nets))
 
 
 def signed_in(cookie_header):
@@ -2439,6 +2460,30 @@ class Handler(BaseHTTPRequestHandler):
     agents = {}             # name -> {token, url}
     metrics_cache = (0, None, "")
 
+    def client_ip(self):
+        """The address of whoever is asking: the peer, or the client it passes along when the peer is trusted.
+        The leftmost X-Forwarded-For value is the one a client can forge, so the list is read from the right."""
+        ip = self.client_address[0]
+        hops = ",".join(self.headers.get_all("X-Forwarded-For") or []).split(",")
+        if hops[0].strip() and not trusted(ip) and PASSWORD and not PROXY_HINT[0]:
+            PROXY_HINT[0] = True
+            log(f"X-Forwarded-For from {ip}, which is not in TRUSTED_PROXIES: its clients count as one address; "
+                "add the proxy's address to TRUSTED_PROXIES")
+        for hop in reversed(hops):
+            if not trusted(ip):
+                break
+            try:
+                ip = str(ipaddress.ip_address(hop.strip()))
+            except ValueError:
+                break
+        return ip
+
+    def secure_proxy(self):
+        """X-Forwarded-Proto counts from a proxy only: loopback, a private network (a Docker bridge) or TRUSTED_PROXIES."""
+        ip = self.client_address[0]
+        a = ipaddress.ip_address(ip)
+        return (a.is_loopback or a.is_private or trusted(ip)) and self.headers.get("X-Forwarded-Proto") == "https"
+
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -2521,6 +2566,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/logout":
             sign_out(self.db, self.headers.get("Cookie"))
             return self.redirect("/login", "smoketrace=; Max-Age=0; Path=/")
+        if path == "/login" and self.headers.get("Sec-Fetch-Site") == "cross-site":   # a page on another site
+            return self.send(403, b'{"error":"cross-site sign-in is refused"}', "application/json")
         try:
             size = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -2530,18 +2577,25 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(size)
         if path == "/login" and PASSWORD:
             given = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
+            key = login_key(self.client_ip())
             with LOGIN_LOCK:    # check and mark at once: a burst of guesses all at the same moment is one guess
-                busy = time.time() - LOGIN_FAIL["at"] < 1     # a wrong password in the last second: no check
+                fails, until = LOGIN_FAIL.get(key, (0, 0.0))
+                busy = time.time() < until                     # this address is still blocked: no check
                 right = not busy and hmac.compare_digest(given.encode(), PASSWORD.encode())
-                if not busy and not right:
-                    LOGIN_FAIL["at"] = time.time()
+                if right:
+                    LOGIN_FAIL.pop(key, None)
+                elif not busy:
+                    LOGIN_FAIL[key] = (fails + 1, time.time() + login_block(fails + 1))
+                    LOGIN_FAIL.move_to_end(key)
+                    while len(LOGIN_FAIL) > LOGIN_ADDRESSES:
+                        LOGIN_FAIL.popitem(last=False)
             if busy:
                 page = LOGIN_PAGE.replace("%ERROR%", '<p class="err" role="alert" data-k="busy">Too many tries: '
                                                      'wait a second and try again.</p>')
                 return self.send(429, page.encode(), "text/html; charset=utf-8")
             if right:
                 expiry = int(time.time()) + SESSION_DAYS * 86400
-                secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+                secure = "; Secure" if self.secure_proxy() else ""
                 return self.redirect("/", f"smoketrace={session_value(expiry)}; Max-Age={SESSION_DAYS * 86400};"
                                           f" Path=/; HttpOnly; SameSite=Strict{secure}")
             time.sleep(1)       # slows down guessing (outside the lock); meanwhile others are answered 429 at once
@@ -2987,7 +3041,7 @@ def after_round(db, a):
 
 def main():
     global PASSWORD, METRICS_TOKEN, PUBLIC_URL, ASN_LOOKUP, LOSS_WARN, LOSS_CRIT, ALERTS, TRACE_PARALLEL, STEP_ENV, TRACE_STEP, STEP
-    global UPDATE_CHECK, UPDATE_URL, UPDATE_TOKEN, RDNS
+    global UPDATE_CHECK, UPDATE_URL, UPDATE_TOKEN, RDNS, TRUSTED_NETS
     env = os.environ.get
     ap = argparse.ArgumentParser(description="SmokePing-style latency + mtr traceroutes")
     ap.add_argument("--targets", type=Path, default=Path(env("TARGETS", HERE / "targets.ini")))
@@ -3007,9 +3061,13 @@ def main():
     ap.add_argument("--token", default=env("TOKEN"), help="this agent's token (as the server knows it)")
     ap.add_argument("--import-rrd", metavar="DATADIR", default=env("IMPORT_RRD"), help="import SmokePing's RRD files")
     ap.add_argument("--demo", action="store_true", default=env("DEMO") == "1", help="synthetic data, no probes")
+    ap.add_argument("--allow-default-password", action="store_true", default=env("ALLOW_DEFAULT_PASSWORD") == "1",
+                    help="serve with PASSWORD=change-me (the sample value); anyone can sign in with it")
     a = ap.parse_args()
 
     PASSWORD, METRICS_TOKEN = env("PASSWORD") or None, env("METRICS_TOKEN") or None
+    TRUSTED_NETS = tuple(ipaddress.ip_network(x.strip(), strict=False)
+                         for x in (env("TRUSTED_PROXIES") or "127.0.0.1/32,::1/128").split(",") if x.strip())
     PUBLIC_URL = (env("PUBLIC_URL") or "").rstrip("/") or None
     ASN_LOOKUP = env("ASN", "1") != "0"
     RDNS = env("RDNS", "1" if ASN_LOOKUP else "0") != "0"
@@ -3050,12 +3108,19 @@ def main():
         if not a.token:
             raise SystemExit("an agent needs its token in TOKEN: the same token the server lists for it in AGENTS "
                              "(name=token); AGENTS itself belongs on the server")
+        if a.token.startswith("paste-"):
+            raise SystemExit("TOKEN is the sample from the example files: use the token the server lists for this agent")
         if a.listen:
             return run_listener(a.listen, a.token, real_ping, mtr)
         return run_agent(a.agent.rstrip("/"), a.token, real_ping, mtr)
 
     if not NAME_RE.fullmatch(a.name):
         raise SystemExit(f"--name {a.name!r}: letters, digits, _ and -")
+    if PASSWORD == "change-me" and not a.demo:
+        if not a.allow_default_password:
+            raise SystemExit("PASSWORD is still change-me, the sample value: set your own in docker-compose.yml "
+                             "(or --allow-default-password to serve it anyway)")
+        log("WARNING: PASSWORD is still change-me; anyone can sign in")
     if a.demo:
         STEP = STEP_ENV or STEP
         targets = [make_target(slug(f"{g}-{n}"), g, n, **parse_host(h)) for g, n, h, _ in DEMO_TARGETS]
