@@ -795,6 +795,9 @@ with sync_playwright() as p:
               and "--server http://127.0.0.1:" in snips[4], snips[1])
         check("the page warns that a loopback address is not reachable from agents",
               pg.evaluate("[...document.querySelectorAll('#aresult .warn-t')].map(x => x.textContent)") == [pg.evaluate("I18N.en.sAddLoop")])
+        plain = pg.evaluate("[['http://nas:8099', 'http://100.101.2.3:8099', 'http://10.0.0.5:8099', 'https://site.example'].map(u => addWarnings(u).length)]")[0]
+        check("a one-word name, a VPN address and a private address are not 'over the internet'", plain == [0, 0, 0, 0], plain)
+        check("plain http to a public name is warned", pg.evaluate("addWarnings('http://mysite.example').length") == 1)
         page_text = pg.content()
         check("no existing token is on the page", existing not in page_text)
         pg.click("[data-act=smode][data-m=pull]")

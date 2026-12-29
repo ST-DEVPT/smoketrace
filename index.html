@@ -1172,7 +1172,8 @@ async function saveSite() {
 
 // The texts for one new site. Nothing here reaches the server: the token is made in this page and shown once.
 const NAME_JS = /^(?!all$)[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;     // the server's NAME_RE
-const PRIVATE_HOST = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[f[cd])|\.(local|lan|home\.arpa)$/i;
+// private, link-local and VPN address space (100.64/10 is Tailscale and other overlays), .local names, one-word names
+const PRIVATE_HOST = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[f[cd])|\.(local|lan|home\.arpa)$|^[^.:]+$/i;
 function newToken() {                                          // 24 random bytes: 48 hex characters
   return [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, "0")).join("");
 }
