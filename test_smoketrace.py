@@ -731,6 +731,80 @@ def test_sign_in_and_metrics():
             srv.server_close()
 
 
+def test_outbound_never_follows_a_redirect():
+    """A redirected POST or token request is an error, never a second request to the place it points at."""
+    seen = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(("GET", self.headers.get("Authorization")))
+            self.reply()
+
+        def do_POST(self):
+            seen.append(("POST", self.headers.get("Authorization")))
+            self.reply()
+
+        def reply(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_):
+            pass
+
+    class Moved(Elsewhere):
+        def do_POST(self):
+            self.send_response(302)
+            self.send_header("Location", elsewhere)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    _, far = serve(Elsewhere)
+    elsewhere = far + "/"
+    srv, url = serve(Moved)
+    saved = st.UPDATE_URL, st.UPDATE_WAIT
+    try:
+        st.UPDATE_URL, st.UPDATE_WAIT = url + "/hook", 5
+        assert st.request_update() == (False, "the updater answered 302 Found")   # not "asked": nothing was posted
+        assert seen == [], seen
+        req = urllib.request.Request(url + "/hook", data=b"{}", headers={"Authorization": "Bearer " + TOKEN},
+                                     method="POST")
+        expect_http(302, lambda: st.OPENER.open(req, timeout=5))
+        assert seen == []
+    finally:
+        st.UPDATE_URL, st.UPDATE_WAIT = saved
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_connect_timeout_to_the_updater_is_a_failure():
+    saved = st.UPDATE_URL, st.OPENER, urllib.request.urlopen
+
+    class Stuck:
+        def open(self, *a, **kw):
+            raise urllib.error.URLError(TimeoutError("timed out while connecting"))
+
+    def stuck(*a, **kw):
+        raise urllib.error.URLError(TimeoutError("timed out while connecting"))
+    try:
+        st.UPDATE_URL, st.OPENER, urllib.request.urlopen = "http://192.0.2.1/hook", Stuck(), stuck
+        ok, said = st.request_update()
+        assert not ok and "cannot reach the updater" in said, (ok, said)
+    finally:
+        st.UPDATE_URL, st.OPENER, urllib.request.urlopen = saved
+
+
+def test_outbound_reads_are_bounded():
+    import io
+    assert st.read_json(io.BytesIO(b'{"a":1}'), 100) == {"a": 1}
+    try:
+        st.read_json(io.BytesIO(b"x" * 2000), 1000)
+        raise AssertionError("an answer over the limit must not be read")
+    except ValueError as e:
+        assert "too large" in str(e)
+
+
 def test_a_refused_round_does_not_hold_up_the_rest():
     """The agent drops a round the server refuses (400 "bad round") and sends the next; on 5xx, or a 400 that
     is not the server's (a proxy in front), it keeps them all."""

@@ -903,12 +903,41 @@ def newer(v, than=None):
     return bool(isinstance(v, str) and VERSION_RE.fullmatch(v)) and vtuple(v) > vtuple(than or VERSION)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error for everything that carries a token or posts: urllib would follow it, copy the
+    Authorization header to the new host, and turn a POST into a GET. The caller logs where it pointed."""
+    def redirect_request(self, *_):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+HTTP_TOTAL = 60             # seconds one answer may take in all: a socket timeout is per read, a trickle never ends
+
+
+def read_json(r, limit):
+    """The whole answer as JSON, at most `limit` bytes and HTTP_TOTAL seconds."""
+    deadline, out = time.monotonic() + HTTP_TOTAL, bytearray()
+    while chunk := r.read1(65536):
+        out += chunk
+        if len(out) > limit:
+            raise ValueError("answer too large")
+        if time.monotonic() > deadline:
+            raise TimeoutError("answer too slow")
+    return json.loads(out)
+
+
+def redirected(e, server):
+    """A server that redirects is not followed: say where it points, so its address can be put in SERVER."""
+    if 300 <= e.code < 400:
+        log(f"{server} answered {e.code} with a redirect to {e.headers.get('Location')}: put that address in SERVER")
+
+
 def fetch_latest():
     """The newest published release (drafts and pre-releases are not "latest"): {version, url}."""
     req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
                                  headers={"User-Agent": f"smoketrace/{VERSION}", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=15) as r:
-        d = json.load(r)
+        d = read_json(r, 1 << 20)
     v = str(d.get("tag_name", "")).removeprefix("v")
     if not VERSION_RE.fullmatch(v):
         raise ValueError(f"tag {d.get('tag_name')!r} is not a version")
@@ -963,13 +992,11 @@ def request_update():
         headers["Authorization"] = f"Bearer {UPDATE_TOKEN}"
     req = urllib.request.Request(UPDATE_URL, data=b"{}", headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=UPDATE_WAIT) as r:
+        with OPENER.open(req, timeout=UPDATE_WAIT) as r:
             return True, f"the updater answered {r.status}"
     except urllib.error.HTTPError as e:
         return False, f"the updater answered {e.code} {e.reason}"
-    except urllib.error.URLError as e:
-        if isinstance(e.reason, (TimeoutError, ConnectionResetError)):
-            return True, "asked; no answer yet"
+    except urllib.error.URLError as e:      # urllib wraps a failed connect in this: the request never went out
         return False, f"cannot reach the updater: {e.reason}"
     except (TimeoutError, ConnectionResetError, http.client.RemoteDisconnected):
         return True, "asked; no answer yet"
@@ -1566,8 +1593,12 @@ def run_agent(server, token, ping_fn, trace_fn):
         req = urllib.request.Request(server + path, data=body and json.dumps(body).encode(),
                                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                                               "User-Agent": f"smoketrace-agent/{VERSION}"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        try:
+            with OPENER.open(req, timeout=30) as r:
+                return read_json(r, 8 << 20)
+        except urllib.error.HTTPError as e:
+            redirected(e, server)
+            raise
 
     backlog = deque(maxlen=AGENT_BACKLOG)   # ponytail: in memory, lost on restart; a file if that ever matters
     targets, lossy, told = [], Lossy(), {}
@@ -1673,9 +1704,13 @@ def pull_agent(path, name, agent):
                                      headers={"Authorization": f"Bearer {agent['token']}",
                                               "Content-Type": "application/json", "User-Agent": "smoketrace"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                got = json.load(r)
+            with OPENER.open(req, timeout=30) as r:
+                got = read_json(r, 64 << 20)
             rounds = got["rounds"]
+        except urllib.error.HTTPError as e:
+            redirected(e, agent["url"])
+            log(f"cannot pull from {name} ({agent['url']}): {e}")
+            return
         except Exception as e:
             log(f"cannot pull from {name} ({agent['url']}): {e}")
             return
@@ -2241,7 +2276,7 @@ class Alerter:
     @staticmethod
     def post(url, data, headers):
         req = urllib.request.Request(url, data=data, headers={"User-Agent": "smoketrace", **headers})
-        urllib.request.urlopen(req, timeout=10).close()
+        OPENER.open(req, timeout=10).close()
 
     def to_discord(self, ev):
         color = LEVEL[ev["level"]][0]
