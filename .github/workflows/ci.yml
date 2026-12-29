@@ -279,6 +279,24 @@ jobs:
             echo "docker-compose.yml starts without PASSWORD"; exit 1
           fi
 
+  install:
+    # install.sh: shellcheck, then an agent installed from this checkout (no release download), its unit verified
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: install.sh is shellcheck-clean and parses as POSIX sh
+        run: |
+          shellcheck -s sh install.sh
+          sh -n install.sh
+          bash --posix -n install.sh
+      - name: An agent installs from this checkout and starts, and the unit file verifies
+        run: |
+          sudo env SMOKETRACE_SRC="$PWD" TOKEN=ci-token-0123456789abcdef sh install.sh --agent --server http://127.0.0.1:8099 --name ci
+          sudo systemctl is-active --quiet smoketrace
+          systemd-analyze verify /etc/systemd/system/smoketrace.service
+          test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
+          sudo systemctl disable --now smoketrace
+
   image:
     needs: [container]
     # images are only published from main (latest) and version tags
