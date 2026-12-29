@@ -48,6 +48,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
+from operator import itemgetter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import randbelow
@@ -940,10 +941,13 @@ def asn_namer(path):
                     asn, prefix, cc = origin(ip)
                 except (OSError, ValueError, IndexError, struct.error):
                     continue                    # asked again in a minute
-                with db_open(path) as db:
-                    db.execute("UPDATE site SET asn=?, prefix=?, cc=? WHERE name=? AND ip=?", (asn, prefix, cc, name, ip))
-                    if asn:
-                        db.execute("INSERT OR IGNORE INTO asn VALUES (?, NULL, 0)", (asn,))
+                def write(asn=asn, prefix=prefix, cc=cc, name=name, ip=ip):
+                    with db_open(path, write=True) as db:
+                        db.execute("UPDATE site SET asn=?, prefix=?, cc=? WHERE name=? AND ip=?",
+                                   (asn, prefix, cc, name, ip))
+                        if asn:
+                            db.execute("INSERT OR IGNORE INTO asn (asn, ts) VALUES (?, ?)", (asn, 0))
+                with_retry(write)
             with db_open(path) as db:
                 todo = [r[0] for r in db.execute(
                     "SELECT asn FROM asn WHERE name IS NULL OR (name = '' AND ts < ?) LIMIT 50", (time.time() - 86400,))]
@@ -953,8 +957,10 @@ def asn_namer(path):
                     name = txt[0].split("|")[-1].strip() if txt else ""
                 except (OSError, IndexError, struct.error):
                     name = ""
-                with db_open(path) as db:
-                    db.execute("UPDATE asn SET name=?, ts=? WHERE asn=?", (name, int(time.time()), asn))
+                def write_name(name=name, asn=asn):
+                    with db_open(path, write=True) as db:
+                        db.execute("UPDATE asn SET name=?, ts=? WHERE asn=?", (name, int(time.time()), asn))
+                with_retry(write_name)
         except Exception as e:
             log(f"AS names: {e}")
         time.sleep(60)
@@ -981,11 +987,13 @@ def name_hops(path, lookup=socket.gethostbyaddr, now=None):
     public = [ip for ip in todo if site_ip(ip)]
     with ThreadPoolExecutor(max_workers=16) as pool:
         names = dict(zip(public, pool.map(lambda ip: ptr_name(ip, lookup), public)))
-    with db_open(path) as db:
-        db.executemany("UPDATE ptr SET name=?, ts=? WHERE ip=?", [(n, now, ip) for ip, n in names.items() if n])
-        # nothing answered: "no name" only where none was known, so a resolver blip does not wipe the names
-        db.executemany("UPDATE ptr SET name=COALESCE(name, ''), ts=? WHERE ip=?",
-                       [(now, ip) for ip in todo if not names.get(ip)])
+    def write():
+        with db_open(path, write=True) as db:
+            db.executemany("UPDATE ptr SET name=?, ts=? WHERE ip=?", [(n, now, ip) for ip, n in names.items() if n])
+            # nothing answered: "no name" only where none was known, so a resolver blip does not wipe the names
+            db.executemany("UPDATE ptr SET name=COALESCE(name, ''), ts=? WHERE ip=?",
+                           [(now, ip) for ip in todo if not names.get(ip)])
+    with_retry(write)
 
 
 def ptr_namer(path):
@@ -1430,11 +1438,17 @@ def mariadb_connect(url):
 
 
 @contextmanager
-def db_open(path):
-    """One transaction: committed when the block ends, rolled back when it raises. SQLite or MariaDB (db_kind)."""
+def db_open(path, write=False):
+    """One transaction: committed when the block ends, rolled back when it raises. SQLite or MariaDB (db_kind).
+    write=True takes SQLite's write lock at the start (BEGIN IMMEDIATE): a writer waits for it there, not after its
+    reads, where another writer's commit would fail it. Readers leave it off, or every page view would queue behind
+    every round."""
     if db_kind(path) == "sqlite":
         db = sqlite3.connect(path, timeout=30)
         try:
+            db.execute("PRAGMA synchronous=NORMAL")     # WAL: a crash may lose the last commits, never the file
+            if write:
+                db.execute("BEGIN IMMEDIATE")
             with db:
                 yield db
         finally:
@@ -1469,6 +1483,25 @@ def db_open(path):
         conn.close()
 
 
+def transient(e):
+    """A lock that a moment later may be free (SQLite busy; MariaDB deadlock, lock wait timeout) or a connection
+    dropped under us (MariaDB gone away, lost): another try, with a new connection, can get past it."""
+    code = (e.args or (None,))[0]
+    return code in (1205, 1213, 2006, 2013) or getattr(e, "sqlite_errorcode", 0) & 0xFF == 5     # 5: SQLITE_BUSY
+
+
+def with_retry(fn, tries=5):
+    """fn() again after a transient error (see transient). Every write it is used for repeats safely: rows are
+    replaced or ignored by key, and deletes are windows."""
+    for attempt in range(tries):
+        try:
+            return fn()
+        except Exception as e:
+            if not transient(e) or attempt == tries - 1:
+                raise
+            time.sleep(random.uniform(0.05, 0.5) * (attempt + 1))
+
+
 def reset_db(path):
     """Everything gone (the demo starts from nothing): the SQLite file, or smoketrace's tables in MariaDB."""
     if db_kind(path) == "sqlite":
@@ -1480,26 +1513,64 @@ def reset_db(path):
             db.execute(f"DROP TABLE IF EXISTS {t}")
 
 
+def table_columns(db, t):
+    """The columns of table t, or None when the database has no such table (a version before it existed)."""
+    try:
+        return [d[0] for d in db.execute(f"SELECT * FROM {t} LIMIT 0").description]
+    except Exception as e:                  # only "no such table" is news here; a lost connection must still raise
+        if (e.args or (None,))[0] == 1146 or "no such table" in str(e):
+            return None
+        raise
+
+
+def after_key(keys, vals):
+    """SQL for the rows after the key vals (keys in order): k1 > ? OR (k1 = ? AND (k2 > ? OR ...))."""
+    if len(keys) == 1:
+        return f"{keys[0]}>?", [vals[0]]
+    rest, params = after_key(keys[1:], vals[1:])
+    return f"({keys[0]}>? OR ({keys[0]}=? AND {rest}))", [vals[0], vals[0], *params]
+
+
 def copy_db(src, dst):
-    """One-off: every row of another smoketrace database (SQLite or MariaDB) into this one; rows already here win."""
+    """One-off: every row of another smoketrace database (SQLite or MariaDB) into this one; rows already here win.
+    Only the columns the destination has are copied (an older or newer source may differ), and a table the source
+    does not have is skipped with a line in the log."""
     for t in TABLES:
+        with db_open(src) as s:
+            have = table_columns(s, t)
+        if have is None:
+            log(f"{t}: not in {src}, skipped")
+            continue
+        with db_open(dst) as d:
+            cols = [c for c in table_columns(d, t) if c in have]
+        keys = {"asn": ["asn"], "site": ["name"], "meta": ["k"], "ptr": ["ip"], "rounds": ["source", "ts"]}.get(
+            t, ["source", "target", "ts"])
+        if not all(k in cols for k in keys):
+            raise SystemExit(f"{t}: {src} has no {', '.join(keys)} to copy by")
         n, after = 0, None
         while True:                   # a primary key's worth at a time: a month of traces does not fit in memory
+            where, params = "", ()
+            if after:                 # a range on the first key, which MariaDB reads as one, then the rows past the key
+                pred, params = after_key(keys, after)
+                where = f"WHERE {keys[0]}>=? AND {pred} "
+                params = (after[0], *params)
             with db_open(src) as s:
-                cols = [d[0] for d in s.execute(f"SELECT * FROM {t} LIMIT 0").description]
-                keys = {"asn": ["asn"], "site": ["name"], "meta": ["k"], "ptr": ["ip"], "rounds": ["source", "ts"]}.get(
-                    t, ["source", "target", "ts"])
-                where = f"WHERE ({', '.join(keys)}) > ({', '.join('?' * len(keys))}) " if after else ""
                 rows = s.execute(f"SELECT {', '.join(cols)} FROM {t} {where}ORDER BY {', '.join(keys)} LIMIT 5000",
-                                 after or ()).fetchall()
+                                 params).fetchall()
             if not rows:
                 break
-            with db_open(dst) as d:
-                d.executemany(f"INSERT OR IGNORE INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                              rows)
+            def write(rows=rows):
+                with db_open(dst, write=True) as d:
+                    d.executemany(f"INSERT OR IGNORE INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                                  rows)
+            with_retry(write)
             n += len(rows)
             after = tuple(rows[-1][cols.index(k)] for k in keys)
         log(f"{t}: {n} rows copied")
+    def unmark():                 # the route backfill ran for the rows already there, not these: it runs once more
+        with db_open(dst, write=True) as d:
+            d.execute("DELETE FROM meta WHERE k='path_backfill_v1'")
+    with_retry(unmark)
 
 
 MARIADB_SCHEMA = (   # the SQLite tables below, with lengths: NAME_RE, ID_RE and ASN_RE bound what goes in a key
@@ -1520,14 +1591,15 @@ MARIADB_SCHEMA = (   # the SQLite tables below, with lengths: NAME_RE, ID_RE and
 
 def init_db(path, source):
     if db_kind(path) == "mariadb":
-        with db_open(path) as db:
+        with db_open(path, write=True) as db:
             for ddl in MARIADB_SCHEMA:    # _bin: names compare as SQLite compares them, case and all
                 db.execute(ddl + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin")
             if not db.execute("SELECT 1 FROM rounds LIMIT 1").fetchone():
                 db.execute("INSERT OR IGNORE INTO rounds SELECT DISTINCT source, ts FROM ping")
         return
-    with db_open(path) as db:
+    with db_open(path) as db:             # the journal mode cannot change inside a transaction
         db.execute("PRAGMA journal_mode=WAL")
+    with db_open(path, write=True) as db:  # the upgrade is one transaction: a crash part-way leaves the old schema
         old = [r[1] for r in db.execute("PRAGMA table_info(ping)")]
         if old and "source" not in old:      # 0.1 schema: one probe, no source column; it becomes this one
             db.execute("ALTER TABLE ping RENAME TO ping_v1")
@@ -1560,29 +1632,45 @@ def init_db(path, source):
             db.execute("INSERT OR IGNORE INTO rounds SELECT DISTINCT source, ts FROM ping")
 
 
-def fill_paths(path, pairs):
-    """Traces stored before 0.6 have no row in `path`: add them, a (source, target) at a time, in the background."""
+def fill_paths(path):
+    """Traces stored before 0.6 have no row in `path`: add them, for every stored (source, target), once. The meta
+    row says it was done; copy_db clears it, since the rows it brings may have no route either."""
+    with db_open(path) as db:
+        if db.execute("SELECT 1 FROM meta WHERE k='path_backfill_v1'").fetchone():
+            return
+        pairs = stored_pairs(db, "trace")
     n = 0
     for src, tid in pairs:
-        with db_open(path) as db:
-            first = db.execute("SELECT MIN(ts) FROM path WHERE source=? AND target=?", (src, tid)).fetchone()[0]
-            rows = db.execute("SELECT ts, hops FROM trace WHERE source=? AND target=? AND ts<?",
-                              (src, tid, 2 ** 62 if first is None else first)).fetchall()
-            db.executemany("INSERT OR IGNORE INTO path VALUES (?,?,?,?)",
-                           [(src, tid, ts, path_key(json.loads(h))) for ts, h in rows])
-        n += len(rows)
+        def write(src=src, tid=tid):
+            with db_open(path, write=True) as db:
+                first = db.execute("SELECT MIN(ts) FROM path WHERE source=? AND target=?", (src, tid)).fetchone()[0]
+                rows = db.execute("SELECT ts, hops FROM trace WHERE source=? AND target=? AND ts<?",
+                                  (src, tid, 2 ** 62 if first is None else first)).fetchall()
+                db.executemany("INSERT OR IGNORE INTO path VALUES (?,?,?,?)",
+                               [(src, tid, ts, path_key(json.loads(h))) for ts, h in rows])
+            return len(rows)
+        n += with_retry(write)
+    with_retry(lambda: _mark_paths_filled(path))
     if n:
         log(f"{n} older traces indexed by route")
+
+
+def _mark_paths_filled(path):
+    with db_open(path, write=True) as db:
+        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('path_backfill_v1', '1')")
 
 
 def note_site(path, name, ip):
     """A site's public address; a new one is looked up again (its network and country) by the AS namer."""
     if not ip:
         return
-    with db_open(path) as db:     # written so SQLite and MariaDB both take it: no ON CONFLICT
-        db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (name,))
-        db.execute("UPDATE site SET ip=?, asn=NULL, prefix=NULL, cc=NULL WHERE name=? AND (ip IS NULL OR ip<>?)",
-                   (ip, name, ip))
+
+    def write():
+        with db_open(path, write=True) as db:     # written so SQLite and MariaDB both take it: no ON CONFLICT
+            db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (name,))
+            db.execute("UPDATE site SET ip=?, asn=NULL, prefix=NULL, cc=NULL WHERE name=? AND (ip IS NULL OR ip<>?)",
+                       (ip, name, ip))
+    with_retry(write)
 
 
 SITE_FIELDS = {"place": 60, "country": 2, "provider": 60, "note": 200}
@@ -1605,9 +1693,11 @@ def edit_site(path, sources, d):
         vals["country"] = vals["country"].upper()
         if not re.fullmatch(r"[A-Z]{2}", vals["country"]):
             raise ValueError("country: two letters, like PT")
-    with db_open(path) as db:
-        db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (d["name"],))
-        db.execute("UPDATE site SET place=?, country=?, provider=?, note=? WHERE name=?", (*vals.values(), d["name"]))
+    def write():
+        with db_open(path, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (d["name"],))
+            db.execute("UPDATE site SET place=?, country=?, provider=?, note=? WHERE name=?", (*vals.values(), d["name"]))
+    with_retry(write)
 
 
 def site_info(db, sources):
@@ -1634,57 +1724,168 @@ def round_rows(source, ts, pings, traces):
     return rp, rt
 
 
-PRUNED = {"day": None}
-
-
 def store(path, rp, rt, now):
-    cut = now - RETENTION_DAYS * 86400
+    """One round's rows, in one write. Old rows are not deleted here: prune does that, in the background."""
     hops = [h for row in rt for h in json.loads(row[3])]
     asns = sorted({h["asn"] for h in hops if h.get("asn")})
     ips = sorted({h["ip"] for h in hops if h.get("ip")})
-    pairs = sorted((s, t, cut) for s, t in {r[:2] for r in rp} | {r[:2] for r in rt})
-    prune = PRUNED["day"] != now // 86400      # targets no longer in the config: once a day, the slow way
-    for attempt in range(5):
+
+    def write():
+        with db_open(path, write=True) as db:
+            db.executemany("INSERT OR REPLACE INTO ping VALUES (?,?,?,?,?,?,?)", rp)
+            db.executemany("INSERT OR REPLACE INTO trace (source, target, ts, hops) VALUES (?,?,?,?)",
+                           [r[:4] for r in rt])
+            db.executemany("INSERT OR REPLACE INTO path VALUES (?,?,?,?)", [(*r[:3], r[4]) for r in rt])
+            # every value a placeholder: PyMySQL then sends these as one batch, not a round trip per row
+            db.executemany("INSERT OR IGNORE INTO asn (asn, ts) VALUES (?, ?)", [(a, 0) for a in asns])
+            db.executemany("INSERT OR IGNORE INTO ptr (ip, ts) VALUES (?, ?)", [(ip, 0) for ip in ips])
+            db.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", sorted({(r[0], r[2]) for r in rp}))
+    me = threading.get_ident()
+    STORING.add(me)             # a clean stop waits for this write, not for the probes
+    try:
+        with_retry(write)       # deadlocks, lock timeouts and busy files: the rows are idempotent, so try again
+    finally:
+        STORING.discard(me)
+
+
+STOP = threading.Event()        # set on SIGTERM or SIGINT: the loops end, and the process exits (see run_main)
+STORING = set()                 # the threads in the middle of a store
+
+
+def stored_pairs(db, table):
+    """(source, target) of every row of a table, found by seeks on its primary key: no scan of the whole table."""
+    out, s = [], ""
+    while r := db.execute(f"SELECT source FROM {table} WHERE source>? ORDER BY source LIMIT 1", (s,)).fetchone():
+        s, t = r[0], ""
+        while r := db.execute(f"SELECT target FROM {table} WHERE source=? AND target>? ORDER BY target LIMIT 1",
+                              (s, t)).fetchone():
+            t = r[0]
+            out.append((s, t))
+    return out
+
+
+def drop_window(path, table, where, key, cut):
+    """Delete the oldest window of one table's rows older than cut (500 rounds at most). False when none is left."""
+    with db_open(path, write=True) as db:
+        lo = db.execute(f"SELECT MIN(ts) FROM {table} WHERE {where} AND ts<?", (*key, cut)).fetchone()[0]
+        if lo is None:
+            return False
+        db.execute(f"DELETE FROM {table} WHERE {where} AND ts<?", (*key, min(cut, lo + 500 * STEP)))
+    return True
+
+
+def prune(path, now):
+    """Rows older than RETENTION_DAYS, one window of time at a time, each window its own short write: a round that
+    is waiting gets in between. Per (source, target), so no statement reads a whole table; then the hop names
+    that no stored route uses any more (prune_names)."""
+    cut = now - RETENTION_DAYS * 86400
+    for table in ("ping", "trace", "path"):      # trace before path: fill_paths would bring the old routes back
+        with db_open(path) as db:
+            pairs = stored_pairs(db, table)
+        for s, t in pairs:
+            while with_retry(lambda: drop_window(path, table, "source=? AND target=?", (s, t), cut)):
+                time.sleep(.01)
+    with db_open(path) as db:
+        sources = [r[0] for r in db.execute("SELECT DISTINCT source FROM rounds")]
+    for s in sources:
+        while with_retry(lambda: drop_window(path, "rounds", "source=?", (s,), cut)):
+            time.sleep(.01)
+    prune_names(path)
+
+
+def prune_names(path):
+    """Hop names (ptr) that no stored route passes through, deleted 500 at a time. Only when there are more than
+    10,000 of them: the check reads every route, which is not worth doing for a few hundred names.
+    ponytail: reads every stored route at once for the set of live hops; per-site sets if this ever gets slow."""
+    with db_open(path) as db:
+        if db.execute("SELECT COUNT(*) FROM ptr").fetchone()[0] <= 10000:
+            return
+        live = set()
+        for s, t in stored_pairs(db, "path"):
+            for (p,) in db.execute("SELECT DISTINCT path FROM path WHERE source=? AND target=?", (s, t)).fetchall():
+                live.update(p.split(","))
+        gone = [ip for (ip,) in db.execute("SELECT ip FROM ptr WHERE ts>0") if ip not in live]
+    for i in range(0, len(gone), 500):
+        chunk = gone[i:i + 500]
+
+        def write():
+            with db_open(path, write=True) as db:
+                db.executemany("DELETE FROM ptr WHERE ip=?", [(ip,) for ip in chunk])
+        with_retry(write)      # a hop that answers again is stored again, and named again
+
+
+def prune_daily(path):
+    """The old rows go on a daily cycle in the background, the first time a minute after start: a round never
+    waits for them. Ends with STOP."""
+    STOP.wait(60)
+    while not STOP.is_set():
         try:
-            with db_open(path) as db:
-                db.executemany("INSERT OR REPLACE INTO ping VALUES (?,?,?,?,?,?,?)", rp)
-                db.executemany("INSERT OR REPLACE INTO trace (source, target, ts, hops) VALUES (?,?,?,?)",
-                               [r[:4] for r in rt])
-                db.executemany("INSERT OR REPLACE INTO path VALUES (?,?,?,?)", [(*r[:3], r[4]) for r in rt])
-                db.executemany("INSERT OR IGNORE INTO asn VALUES (?, NULL, 0)", [(a,) for a in asns])
-                db.executemany("INSERT OR IGNORE INTO ptr VALUES (?, NULL, 0)", [(ip,) for ip in ips])
-                db.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", sorted({(r[0], r[2]) for r in rp}))
-                # old rows go along the primary key, target by target: a delete on ts alone reads the whole table
-                db.executemany("DELETE FROM ping WHERE source=? AND target=? AND ts<?", pairs)
-                db.executemany("DELETE FROM trace WHERE source=? AND target=? AND ts<?", pairs)
-                db.executemany("DELETE FROM path WHERE source=? AND target=? AND ts<?", pairs)
-                db.executemany("DELETE FROM rounds WHERE source=? AND ts<?", sorted({(r[0], cut) for r in rp}))
-            break
-        except Exception as e:
-            # MariaDB: two sites' rounds stored at once can deadlock (1213) or wait too long (1205); try again
-            if getattr(e, "args", (None,))[0] not in (1205, 1213) or attempt == 4:
-                raise
-            time.sleep(random.uniform(0.05, 0.5) * (attempt + 1))
-    if prune:           # a table at a time, apart from the round: a scan of the whole table holds up no one's round
-        try:
-            for t in ("ping", "trace", "path", "rounds"):
-                with db_open(path) as db:
-                    db.execute(f"DELETE FROM {t} WHERE ts<?", (cut,))
-            PRUNED["day"] = now // 86400
-        except Exception as e:      # the round is stored; the next one tries again
+            prune(path, int(time.time()))
+        except Exception as e:      # the next day tries again
             log(f"pruning old rows: {e}")
+        STOP.wait(86400)
 
 
 def every_round(fn):
-    while True:
+    """fn(ts) once per step, ts the start of the step; ends with STOP. A step this loop has run is never run again,
+    even when the clock goes back to it: the loop waits, and says so once. No sleep is longer than a step."""
+    done, warned = set(), False
+    while not STOP.is_set():
         ts = int(time.time()) // STEP * STEP
+        if ts in done:
+            if not warned:
+                log(f"the clock is back at step {ts}, which already ran: waiting for the next one")
+                warned = True
+            STOP.wait(min(STEP, max(1.0, max(done) + STEP - time.time())))
+            continue
+        warned, done = False, {x for x in done if x > ts - 86400} | {ts}
+        started = time.monotonic()
         try:
             fn(ts)
         except Exception as e:
             log(f"round {ts} failed: {e}")
-        if time.time() - ts > STEP:
-            log(f"round {ts} took {time.time() - ts:.0f} s, longer than the {STEP} s step")
-        time.sleep(max(1.0, ts + STEP - time.time()))
+        took = time.monotonic() - started
+        if took > STEP:
+            log(f"round {ts} took {took:.0f} s, longer than the {STEP} s step")
+        STOP.wait(min(STEP, max(1.0, ts + STEP - time.time())))
+
+
+def checkpoint(path):
+    """SQLite: fold the write-ahead log into the file, so the file alone holds the history after a stop."""
+    if db_kind(path) == "sqlite":
+        with db_open(path) as db:
+            db.execute("PRAGMA busy_timeout=2000")      # a stop must not wait the 30 s a round may wait
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def run_main(work, server=None, path=None):
+    """Run the main thread's loop (serve_forever, or an agent's rounds) until SIGTERM or Ctrl-C. Then the loops see
+    STOP, a store in progress gets 5 s, the database is checkpointed, and the process exits at once: sys.exit would
+    wait for every traceroute still queued. Returns when work ends by itself (nothing to clean up then)."""
+    if threading.current_thread() is not threading.main_thread():
+        return work()
+    previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))    # raised in this thread, out of the loop
+    try:
+        work()
+    except (SystemExit, KeyboardInterrupt):
+        pass
+    else:
+        signal.signal(signal.SIGTERM, previous)
+        return
+    STOP.set()
+    if server:
+        server.server_close()
+    end = time.time() + 5
+    while STORING and time.time() < end:
+        time.sleep(.05)
+    if path:
+        try:
+            checkpoint(path)
+        except Exception as e:
+            log(f"checkpoint: {e}")
+    log("stopped")
+    sys.stdout.flush()
+    os._exit(0)
 
 
 def collector(path, source, targets_fn, ping_fn, trace_fn, before=lambda: None, after=lambda ts: None):
@@ -1772,7 +1973,15 @@ def run_agent(server, token, ping_fn, trace_fn):
             backlog.popleft()
 
     log(f"smoketrace agent: pushing to {server}")
-    every_round(one)
+    worker = threading.Thread(target=every_round, args=(one,), daemon=True)   # its probes may be queued for minutes
+    worker.start()
+    run_main(lambda: wait_for(worker))
+
+
+def wait_for(thread):
+    """Join in slices, so the main thread can take a signal while a daemon thread works."""
+    while thread.is_alive():
+        thread.join(1)
 
 
 def run_listener(listen, token, ping_fn, trace_fn):
@@ -1828,7 +2037,8 @@ def run_listener(listen, token, ping_fn, trace_fn):
 
     threading.Thread(target=every_round, args=(one,), daemon=True).start()
     log(f"smoketrace agent: waiting for the server on {listen}")
-    Server((host or "0.0.0.0", int(port)), Pull).serve_forever()
+    server = Server((host or "0.0.0.0", int(port)), Pull)
+    run_main(server.serve_forever, server)
 
 
 PULL_ACK = {}
@@ -1896,18 +2106,52 @@ def last_trace(db, src, tid):
     return json.loads(row[0]) if row else []
 
 
-def summary(db, src, t, now, full=True):
-    rows = db.execute("SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
-                      (src, t["id"], now - 86400)).fetchall()
+BULK_CHUNK = 100            # targets per "target IN (...)" read: one statement per chunk, not per target
+PING_SQL = "SELECT target, ts, median, loss, jitter FROM ping WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
+PATH_SQL = "SELECT target, ts, path FROM path WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
+
+
+def bulk_rows(db, sql, src, tids, since):
+    """{target: [row without the target]} for many targets, a statement per BULK_CHUNK targets. Targets with no
+    rows are missing from the result."""
+    out = {}
+    for i in range(0, len(tids), BULK_CHUNK):
+        chunk = tids[i:i + BULK_CHUNK]
+        rows = db.execute(sql.format(",".join("?" * len(chunk))), (src, *chunk, since)).fetchall()
+        for tid, group in itertools.groupby(rows, key=itemgetter(0)):
+            out[tid] = [r[1:] for r in group]
+    return out
+
+
+def summary(db, src, t, now, full=True, spark=True, rows=None, paths=None):
+    """One target as one source sees it: status, last round, figures, and (full) its routes over 24 h.
+    rows and paths are the 24 h reads when the caller has them already (see summaries)."""
+    if rows is None:
+        rows = db.execute("SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
+                          (src, t["id"], now - 86400)).fetchall()
     last_ts, med, loss, jit = rows[-1] if rows else (None, None, None, None)
     meds = [r[1] for r in rows if r[1] is not None]
     base = statistics.median(meds) if meds else None
     out = {**t, "status": status_of(now, last_ts, med, loss, base, t), "last_ts": last_ts,
            "median": med, "loss": loss, "jitter": jit, "baseline": base}
     if full:
-        segs, _ = route_segments(load_paths(db, src, t["id"], now - 86400))
-        out.update(route_changes=max(0, len(segs) - 1), last_change=segs[-1]["from"] if len(segs) > 1 else None,
-                   spark=[[ts, None if m is None else round(m, 2), l] for ts, m, l, _ in rows])
+        segs, _ = route_segments(load_paths(db, src, t["id"], now - 86400) if paths is None else paths)
+        out.update(route_changes=max(0, len(segs) - 1), last_change=segs[-1]["from"] if len(segs) > 1 else None)
+    if full and spark:      # the sparkline goes with the routes: /api/target asks for neither
+        out["spark"] = [[ts, None if m is None else round(m, 2), l] for ts, m, l, _ in rows]
+    return out
+
+
+def summaries(db, src, targets, now, full=True, spark=True):
+    """summary() of each target, read a chunk at a time: {target id: summary}."""
+    out = {}
+    for i in range(0, len(targets), BULK_CHUNK):
+        chunk = targets[i:i + BULK_CHUNK]
+        tids = [t["id"] for t in chunk]
+        rows = bulk_rows(db, PING_SQL, src, tids, now - 86400)
+        paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400) if full else {}
+        out.update({t["id"]: summary(db, src, t, now, full, spark, rows.get(t["id"], []), paths.get(t["id"], []))
+                    for t in chunk})
     return out
 
 
@@ -1923,16 +2167,17 @@ def targets_for(name):
 
 def overview(db, sources, src, targets, now):
     last = last_rounds(db)
-    rows = []
-    for t in targets:
-        who = probers(t, sources)
-        if src not in who:
-            continue
-        row = summary(db, src, t, now)
+    mine = [t for t in targets if src in probers(t, sources)]
+    rows = summaries(db, src, mine, now)
+    if len(sources) > 1:      # each other site's status per target, one chunked read per site
+        theirs = {x: {tid: s["status"] for tid, s in summaries(
+            db, x, [t for t in mine if x in probers(t, sources)], now, full=False, spark=False).items()}
+            for x in sources if x != src}
+    for t in mine:
+        row = rows[t["id"]]
         if len(sources) > 1:
-            row["by_source"] = {s: summary(db, s, t, now, full=False)["status"] for s in who}
-        rows.append(row)
-    return {"now": now, "step": STEP, "source": src, "targets": rows, "auth": bool(PASSWORD),
+            row["by_source"] = {s: row["status"] if s == src else theirs[s][t["id"]] for s in probers(t, sources)}
+    return {"now": now, "step": STEP, "source": src, "targets": [rows[t["id"]] for t in mine], "auth": bool(PASSWORD),
             "sources": [{"name": s, "last_ts": last.get(s)} for s in sources]}
 
 
@@ -1951,7 +2196,7 @@ def target_detail(db, src, t, rng, now):
     segs, known = route_segments(load_paths(db, src, t["id"]))    # whole history: route letters stay stable
     vis = [{**s, "label": label(s["route"]), "hops": len(known[s["route"]]), "change": k > 0 and s["from"] >= since}
            for k, s in enumerate(segs) if s["end"] > since]
-    events = target_events(db, src, t, since, now)[:100]
+    events = target_events(db, src, t, since, now, rows=rows)[:100]      # the same window: no second read
     return {"target": summary(db, src, t, now, full=False), "source": src, "from": since, "to": now, "events": events,
             "bucket": bucket, "points": bucketize(rows, bucket), "segments": vis, "step": STEP,
             "loss_warn": threshold(t, "loss_warn", LOSS_WARN), "loss_crit": threshold(t, "loss_crit", LOSS_CRIT),
@@ -1996,9 +2241,18 @@ def trace_detail(db, src, tid, ts, vs):
 
 SEVERITY = {"ok": 0, "warn": 1, "crit": 2, "down": 3}
 BOARD_BUCKET = {6 * 3600: 300, 86400: 900, 7 * 86400: 7200}      # heatmap cell per range: 72, 96, 84 cells
-BOARD_CACHE = {}            # (source or "all", range) -> (computed at, data version, board, its JSON)
+BOARD_CACHE = {}            # (source or "all", range) -> (computed at, data version, board, its JSON, the JSON gzipped)
+CACHE_LOCK = threading.Lock()   # the config generation and what is cached move together: see fresh_board
+METRICS_LOCK = threading.Lock()  # /metrics: one computation while several scrapers ask at once
 EDIT_LOCK = threading.Lock()
 BOARD_LOCKS = {}
+
+
+def data_version(db):
+    """What a cached answer was made from: the config's generation and each site's last round. The generation is
+    read first, so a config applied while an answer is made leaves that answer stale, never wrongly fresh."""
+    gen = CONFIG["gen"]
+    return gen, last_rounds(db)
 
 
 def status_events(points):
@@ -2065,21 +2319,35 @@ def status_now(rows, now, t):
     return status_of(now, last_ts, med, loss, base, t), last_ts, med, loss, jit, base
 
 
-def board(db, sources, src, targets, rng, now):
+def board(db, sources, src, targets, rng, now, seen=None):
     """Everything the dashboard shows in one compact answer: per target its state now and one heatmap row
     (severity per cell as a string, medians, worst loss, cells where the route changed), the problems and
-    the hop they share, and the timeline."""
+    the hop they share, and the timeline. seen: (source, target) -> status now, shared by the boards of one "all"."""
+    seen = {} if seen is None else seen
     width = BOARD_BUCKET.get(rng, 900)
     start = (now - rng) // width * width
     nb = math.ceil((now - start) / width)
     out, events, problems, fleet = [], [], [], [[] for _ in range(nb)]
-    q = "SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts"
-    for t in targets:
-        who = probers(t, sources)
-        if src not in who:
-            continue
-        rows = db.execute(q, (src, t["id"], min(start, now - 86400))).fetchall()
+    mine = [t for t in targets if src in probers(t, sources)]
+
+    def per_chunk():          # the reads of BULK_CHUNK targets at a time: one chunk in memory, not the whole site
+        size = max(20, BULK_CHUNK * 86400 // max(rng, 86400))     # a week's rows are seven times a day's: fewer targets
+        for i in range(0, len(mine), size):
+            chunk = mine[i:i + size]
+            tids = [t["id"] for t in chunk]
+            rows_of = bulk_rows(db, PING_SQL, src, tids, min(start, now - 86400))
+            paths_of = bulk_rows(db, PATH_SQL, src, tids, start)
+            for x in sources:    # the other sites' state over 24 h, one read each (none again if the memo has it)
+                if x != src and len(sources) > 1:
+                    need = [t for t in chunk if x in probers(t, sources) and (x, t["id"]) not in seen]
+                    got = bulk_rows(db, PING_SQL, x, [t["id"] for t in need], now - 86400)
+                    for t in need:
+                        seen[x, t["id"]] = status_now(got.get(t["id"], []), now, t)[0]
+            for t in chunk:
+                yield t, rows_of.get(t["id"], []), paths_of.get(t["id"], [])
+    for t, rows, paths in per_chunk():
         st, last_ts, med, loss, jit, base = status_now(rows, now, t)
+        seen[src, t["id"]] = st
         rows = [r for r in rows if r[0] >= start]
         status = status_fn(t, base)
         stats = [status(m, l) for _, m, l, _ in rows]
@@ -2093,7 +2361,7 @@ def board(db, sources, src, targets, rng, now):
                 closs[i] = l
             if m is not None:
                 cmed[i].append(m)
-        segs, _ = route_segments(load_paths(db, src, t["id"], start))
+        segs, _ = route_segments(paths)
         changes = [sg["from"] for k, sg in enumerate(segs) if k > 0]
         meds = []
         for i, c in enumerate(cmed):
@@ -2103,10 +2371,7 @@ def board(db, sources, src, targets, rng, now):
                 fleet[i].append(v)
         evs = target_events(db, src, t, start, now, rows, segs, base, stats)
         events += evs
-        by = None
-        if len(sources) > 1:
-            by = {x: (st if x == src else status_now(db.execute(q, (x, t["id"], now - 86400)).fetchall(), now, t)[0])
-                  for x in who}
+        by = {x: seen[x, t["id"]] for x in probers(t, sources)} if len(sources) > 1 else None
         out.append({"id": t["id"], "name": t["name"], "group": t["group"], "host": t["host"], "probe": t["probe"],
                     "port": t["port"], "lookup": t["lookup"], "status": st, "last_ts": last_ts, "median": med,
                     "loss": loss, "jitter": jit, "baseline": base, "route_changes": len(changes),
@@ -2117,7 +2382,7 @@ def board(db, sources, src, targets, rng, now):
         if st != "ok":
             since = next((e["ts"] for e in evs if e["kind"] == "status" and e["to"] == st), None)
             problems.append({"id": t["id"], "status": st, "since": since,
-                             "hop": hop_info(db, last_trace(db, src, t["id"])) if segs and st != "stale" else None,
+                             "hop": hop_info(db, last_trace(db, src, t["id"]), loss) if segs and st != "stale" else None,
                              "elsewhere": {k: v for k, v in (by or {}).items() if k != src}})
     clusters = clusters_of(problems)
     local = None
@@ -2182,7 +2447,10 @@ def refresh_board(src, rng):
             log(f"board {src} {rng}: {e}")
         finally:
             REFRESHING.discard(key)
-    threading.Thread(target=run, daemon=True).start()
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError:          # no thread to be had: the key must not stay in REFRESHING, or it is never made again
+        REFRESHING.discard(key)
 
 
 def warm_boards(now=None):
@@ -2248,7 +2516,9 @@ def compare(db, sources, t, rng, now):
     bucket = STEP * max(1, math.ceil(rng / MAX_POINTS / STEP))
     out = []
     for src in probers(t, sources):
-        rows = db.execute("SELECT ts, median, loss, jitter, rtts FROM ping WHERE source=? AND target=? AND ts>=? "
+        # rounds are bucketed by their pooled replies only above one step: below it the stored median is used as it is
+        rtts = "rtts" if bucket > STEP else "'[]'"
+        rows = db.execute(f"SELECT ts, median, loss, jitter, {rtts} FROM ping WHERE source=? AND target=? AND ts>=? "
                           "ORDER BY ts", (src, t["id"], since)).fetchall()
         out.append({"name": src, "points": [[p[0], p[1], p[2]] for p in bucketize(rows, bucket)]})
     return {"from": since, "to": now, "bucket": bucket, "sources": out}
@@ -2269,15 +2539,18 @@ def metrics(db, sources, targets, now):
         "last_round_timestamp_seconds": ("gauge", "When the last round was taken"),
     }
     values = {k: [] for k in series}
+    sums = {src: summaries(db, src, [t for t in targets if src in probers(t, sources)], now, spark=False)
+            for src in sources}
     for t in targets:
         for src in probers(t, sources):
-            s = summary(db, src, t, now)
+            s = sums[src][t["id"]]
             l = lab(target=t["id"], name=t["name"], group=t["group"], host=t["host"], probe=t["probe"], source=src)
-            for key, v in (("median_seconds", s["median"] and s["median"] / 1000),
-                           ("loss_ratio", s["loss"] is not None and s["loss"] / 100),
-                           ("jitter_seconds", s["jitter"] and s["jitter"] / 1000),
-                           ("status", STATUS_CODE[s["status"]]), ("route_changes_24h", s["route_changes"]),
-                           ("last_round_timestamp_seconds", s["last_ts"])):
+            # a site that has stopped (status stale) keeps its status and last round, not its frozen figures
+            figures = () if s["status"] == "stale" else (
+                ("median_seconds", s["median"] and s["median"] / 1000),
+                ("loss_ratio", s["loss"] is not None and s["loss"] / 100),
+                ("jitter_seconds", s["jitter"] and s["jitter"] / 1000), ("route_changes_24h", s["route_changes"]))
+            for key, v in (("status", STATUS_CODE[s["status"]]), *figures, ("last_round_timestamp_seconds", s["last_ts"])):
                 if v is not None and v is not False:
                     values[key].append(f"smoketrace_{key}{{{l}}} {float(v):g}")
     out = []
@@ -2632,10 +2905,19 @@ def csp(page):
     return CSP.replace("%SCRIPTS%", " ".join(hashes) or "'none'")
 
 
-@functools.lru_cache(maxsize=8)
-def gzipped(body):
-    """A board is sent to every viewer as it is: compressed once (bytes keep their hash, so a hit costs nothing)."""
-    return gzip.compress(body, 5)
+PAGE = (None, b"", b"")     # index.html: (file's mtime, its bytes, the bytes gzipped); read again only when the file changes
+
+
+def page():
+    """The dashboard's page and its gzipped form, kept between requests."""
+    global PAGE
+    path = HERE / "index.html"
+    mtime = path.stat().st_mtime_ns
+    cur = PAGE                       # one snapshot: the bytes and their gzip are from the same read
+    if cur[0] != mtime:
+        body = path.read_bytes()
+        cur = PAGE = (mtime, body, gzip.compress(body, 5))
+    return cur[1], cur[2]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2715,7 +2997,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(401, b'{"error":"sign in"}', "application/json")
                 return self.redirect("/login")
             if u.path in ("/", "/index.html"):
-                return self.send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+                body, gz = page()
+                return self.send(200, body, "text/html; charset=utf-8", gz=gz)
             src = q.get("src") or (ALL if u.path == "/api/board" and len(self.sources) > 1 else self.sources[0])
             if src == ALL and u.path != "/api/board":
                 src = self.sources[0]           # one site's figures; the page asks for the right one
@@ -2734,7 +3017,8 @@ class Handler(BaseHTTPRequestHandler):
                 if u.path == "/api/board":
                     rng = int(q.get("range", 86400))
                     rng = rng if rng in BOARD_BUCKET else 86400
-                    return self.send(200, self.board(db, src, rng, now)[1], "application/json")
+                    _, body, gz = self.board(db, src, rng, now)
+                    return self.send(200, body, "application/json", gz=gz)
                 if u.path == "/api/minis":
                     rng = int(q.get("range", 86400))
                     ids = set(q.get("ids", "").split(",")[:150])
@@ -2858,32 +3142,37 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     @classmethod
-    def fresh_board(cls, db, src, rng, now):
-        """-> (board, its JSON) as of now, computed once per round however many ask; "all" merges every site's."""
+    def fresh_board(cls, db, src, rng, now, seen=None):
+        """-> (board, its JSON, the JSON gzipped) as of now, computed once per round however many ask; "all" merges
+        every site's. seen is the 24 h status memo one "all" shares across its sites' boards (see board)."""
         key = (src, rng)
+        seen = {} if seen is None else seen
         with BOARD_LOCKS.setdefault(key, threading.Lock()):     # many viewers, one computation
-            at, ver, data, body = BOARD_CACHE.get(key, (0, None, None, None))
-            version = last_rounds(db)
+            at, ver, data, body, gz = BOARD_CACHE.get(key, (0, None, None, None, None))
+            version = data_version(db)
             width = BOARD_BUCKET.get(rng, 900)
             moved = data is not None and data.get("start") != (now - rng) // width * width   # sites' cells must line up
             if data is None or ver != version or now - at >= STEP or moved:     # none yet, a new round, time moved
-                data = (merge_boards([cls.fresh_board(db, s, rng, now)[0] for s in cls.sources]) if src == ALL
-                        else board(db, cls.sources, src, cls.targets, rng, now))
+                data = (merge_boards([cls.fresh_board(db, s, rng, now, seen)[0] for s in cls.sources]) if src == ALL
+                        else board(db, cls.sources, src, cls.targets, rng, now, seen))
                 body = json.dumps(data, separators=(",", ":")).encode()
-                BOARD_CACHE[key] = (now, version, data, body)
-        return data, body
+                gz = gzip.compress(body, 5)
+                with CACHE_LOCK:       # not kept if a config was applied while this was made: its clear came first
+                    if version[0] == CONFIG["gen"]:
+                        BOARD_CACHE[key] = (now, version, data, body, gz)
+        return data, body, gz
 
     def board(self, db, src, rng, now):
         """What a viewer gets: the last board at once, and a newer one computed behind it when a round has landed.
         Only the very first board of a range makes anyone wait (a week of every site took 15 s on 555 targets)."""
         WATCHED[(src, rng)] = time.time()
-        at, ver, data, body = BOARD_CACHE.get((src, rng), (0, None, None, None))
+        at, ver, data, body, gz = BOARD_CACHE.get((src, rng), (0, None, None, None, None))
         if data is None:
             return self.fresh_board(db, src, rng, now)
-        if ver != last_rounds(db) or now - at >= STEP:
+        if ver != data_version(db) or now - at >= STEP:
             refresh_board(src, rng)
-            return data, b'{"refreshing":true,' + body[1:]     # the page asks again in a few seconds
-        return data, body
+            return data, b'{"refreshing":true,' + body[1:], None     # the page asks again in a few seconds
+        return data, body, gz
 
     def target_list(self):
         why = editable_why()
@@ -2914,8 +3203,8 @@ class Handler(BaseHTTPRequestHandler):
             field, _, msg = str(e).partition(": ")
             return self.send(400, json.dumps({"error": msg or str(e), "field": field if msg else None}).encode(),
                              "application/json")
-        for key, v in list(BOARD_CACHE.items()):
-            BOARD_CACHE[key] = (0, *v[1:])      # the boards carry the sites too: rebuilt when next asked for
+        with CACHE_LOCK:                        # the boards carry the sites too: rebuilt when next asked for
+            CONFIG["gen"] += 1
         log(f"site edited on the page: {d['name']}")
         with db_open(self.db) as db:
             self.json({"ok": True, **self.site_list(db)})
@@ -2964,9 +3253,9 @@ class Handler(BaseHTTPRequestHandler):
             given = self.headers.get("Authorization", "").removeprefix("Bearer ").encode()
             if not METRICS_TOKEN or not hmac.compare_digest(given, METRICS_TOKEN.encode()):
                 return self.send(401, b"set METRICS_TOKEN and send it as a bearer token\n", "text/plain")
-        at, ver, text = Handler.metrics_cache
-        with db_open(self.db) as db:
-            if ver != (version := last_rounds(db)) or now - at >= STEP:     # once per round, however often scraped
+        with METRICS_LOCK, db_open(self.db) as db:     # one computation however many scrape at once
+            at, ver, text = Handler.metrics_cache
+            if ver != (version := data_version(db)) or now - at >= STEP:     # once per round, however often scraped
                 text = metrics(db, self.sources, self.targets, now)
                 Handler.metrics_cache = (now, version, text)
         self.send(200, text.encode(), "text/plain; version=0.0.4")
@@ -2988,11 +3277,12 @@ class Handler(BaseHTTPRequestHandler):
     def json(self, obj):
         self.send(200, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
 
-    def send(self, code, body, ctype, cache=False):
+    def send(self, code, body, ctype, cache=False, gz=None):
+        """gz: the body already gzipped, when the caller kept it (a board, the page); else it is compressed here."""
         policy = csp(body) if ctype.startswith("text/html") else None    # the bytes sent, before any compression
         zipped = len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "") and not ctype.startswith("font/")
         if zipped:
-            body = gzipped(body)
+            body = gzip.compress(body, 5) if gz is None else gz
         self.send_response(code)
         if zipped:
             self.send_header("Content-Encoding", "gzip")
@@ -3233,7 +3523,7 @@ def demo_db(configured):
 
 # ---------- main ----------
 
-CONFIG = {"stamp": None, "files": [], "source": "demo", "edited": None, "args": None}
+CONFIG = {"stamp": None, "files": [], "source": "demo", "edited": None, "args": None, "gen": 0}
 
 
 def apply_config(a, cfg, seen=None):
@@ -3243,7 +3533,9 @@ def apply_config(a, cfg, seen=None):
     Handler.targets, Handler.agents, Handler.sources = cfg["targets"], cfg["agents"], [a.name, *cfg["agents"]]
     CONFIG.update(files=cfg["files"], stamp=seen or stamp(cfg["files"]), source=cfg["source"], edited=cfg["edited"],
                   args=a)
-    BOARD_CACHE.clear()
+    with CACHE_LOCK:                 # the generation moves before the clear: no board made under the old list survives
+        CONFIG["gen"] += 1
+        BOARD_CACHE.clear()
 
 
 def maybe_reload(a):
@@ -3380,6 +3672,7 @@ def main():
             after = lambda ts, name=name: (warm_boards(), ALERTS.check(db, name))
             threading.Thread(target=collector, args=(db, name, lambda: targets, ping_fn, trace_fn),
                              kwargs={"after": after}, daemon=True).start()
+        threading.Thread(target=prune_daily, args=(db,), daemon=True).start()
     else:
         db = a.db or HERE / "smoketrace.db"
         init_db(db, a.name)
@@ -3393,8 +3686,8 @@ def main():
             threading.Thread(target=ptr_namer, args=(db,), daemon=True).start()
         if UPDATE_CHECK:
             threading.Thread(target=release_checker, args=(db,), daemon=True).start()
-        threading.Thread(target=fill_paths, args=(db, [(s, t["id"]) for s in Handler.sources for t in Handler.targets]),
-                         daemon=True).start()
+        threading.Thread(target=fill_paths, args=(db,), daemon=True).start()
+        threading.Thread(target=prune_daily, args=(db,), daemon=True).start()
         Handler.db = db
     load_sessions(Handler.db)
     refresh_board(ALL if len(Handler.sources) > 1 else Handler.sources[0], 86400)     # what the page opens on
@@ -3404,7 +3697,8 @@ def main():
     timing = f"pings every {STEP} s" + (f", traces every {trace_rounds() * STEP} s" if trace_rounds() > 1 else "")
     log(f"smoketrace {VERSION}: {len(Handler.targets)} targets, sources {', '.join(Handler.sources)}, {timing}"
         f"{', ' + ', '.join(extras) if extras else ''}, http://{a.bind}:{a.port}")
-    Server((a.bind, a.port), Handler).serve_forever()
+    server = Server((a.bind, a.port), Handler)
+    run_main(server.serve_forever, server, db)
 
 
 if __name__ == "__main__":

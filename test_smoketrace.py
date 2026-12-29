@@ -892,13 +892,16 @@ def test_upgrade_from_0_5_indexes_routes_and_rounds():
             c.execute("INSERT INTO trace VALUES ('local', 't', 300, ?)", (json.dumps([hop(1, "a"), hop(2, None, 100), hop(3, "c")]),))
         st.init_db(db, "local")
         st.store(db, *st.round_rows("local", 600, {"t": [10.0]}, {"t": [hop(1, "a"), hop(2, "b"), hop(3, "c")]}), 600)
-        st.fill_paths(db, [("local", "t"), ("local", "gone")])
-        st.fill_paths(db, [("local", "t")])          # nothing left to do
+        st.fill_paths(db)
+        st.fill_paths(db)                            # done once: the marker says so
+        with st.db_open(db) as c:
+            assert c.execute("SELECT v FROM meta WHERE k='path_backfill_v1'").fetchone()[0] == "1"
         with st.db_open(db) as c:
             assert st.load_paths(c, "local", "t") == [(300, "a,,c"), (600, "a,b,c")]
             assert st.last_rounds(c) == {"local": 600}
             assert [s["route"] for s in st.route_segments(st.load_paths(c, "local", "t"))[0]] == [0]   # silent hop
         st.store(db, *st.round_rows("local", 600 + 31 * 86400, {"t": [10.0]}, {}), 600 + 31 * 86400)
+        st.prune(db, 600 + 31 * 86400)                # the background prune does this, here run by hand
         with st.db_open(db) as c:                    # a month later: the old rows are gone, target by target
             assert c.execute("SELECT COUNT(*) FROM trace").fetchone()[0] == 0
             assert c.execute("SELECT COUNT(*) FROM path").fetchone()[0] == 0
@@ -1707,7 +1710,7 @@ def test_all_lines_up_its_sites():
             now = 2_000_000 // 900 * 900 + 100
             with st.db_open(db) as c:
                 old = st.board(c, st.Handler.sources, "porto", st.Handler.targets, 86400, now - 300)    # a cell before
-                st.BOARD_CACHE[("porto", 86400)] = (now - 300, st.last_rounds(c), old, b"{}")
+                st.BOARD_CACHE[("porto", 86400)] = (now - 300, st.data_version(c), old, b"{}", b"")
                 merged = st.Handler.fresh_board(c, st.ALL, 86400, now)[0]
             assert old["start"] != merged["start"]
             assert st.BOARD_CACHE[("porto", 86400)][2]["start"] == merged["start"]
@@ -1859,7 +1862,7 @@ def test_a_stale_board_is_served_while_a_new_one_is_made():
         db, srv, url = server_with(d)
         try:
             st.BOARD_CACHE.clear()
-            st.BOARD_CACHE[("local", 86400)] = (0, None, {"old": True}, b'{"old":true}')    # long out of date
+            st.BOARD_CACHE[("local", 86400)] = (0, None, {"old": True}, b'{"old":true}', None)    # long out of date
             t0 = time.time()
             assert call(url + "/api/board?range=86400&src=local") == {"refreshing": True, "old": True}   # no wait
             assert time.time() - t0 < 1
@@ -1880,7 +1883,7 @@ def test_only_watched_boards_are_kept_warm():
     try:
         st.WATCHED.clear()
         st.WATCHED.update({("all", 604800): 1000.0, ("local", 86400): 1000.0 + st.WATCH_FOR + 50})
-        st.BOARD_CACHE[("all", 604800)] = (0, None, {}, b"{}")
+        st.BOARD_CACHE[("all", 604800)] = (0, None, {}, b"{}", None)
         st.warm_boards(now=1000.0 + st.WATCH_FOR + 60)
         assert started == [("local", 86400)]                        # watched a minute ago: rebuilt
         assert ("all", 604800) not in st.WATCHED and ("all", 604800) in st.BOARD_CACHE   # idle: kept, not rebuilt
@@ -2125,7 +2128,6 @@ def test_copy_between_databases():
         st.store(a, *st.round_rows("local", 600, {"t": [12.0]}, {}), 600)
         st.note_site(a, "local", "192.0.2.1")
         st.store(b, *st.round_rows("local", 600, {"t": [99.0]}, {}), 600)      # already there: it stays
-        st.PRUNED["day"] = None
         st.copy_db(a, b)
         st.copy_db(b, c)
         for x in (b, c):
@@ -2135,6 +2137,611 @@ def test_copy_between_databases():
                 assert db.execute("SELECT asn FROM asn").fetchone()[0] == "AS1"
                 assert db.execute("SELECT ip FROM site WHERE name=?", ("local",)).fetchone()[0] == "192.0.2.1"
                 assert st.last_rounds(db) == {"local": 600}
+
+
+class Counting:
+    """Stands in for a database connection and counts the statements run through it."""
+
+    def __init__(self, db):
+        self.db, self.calls = db, 0
+
+    def execute(self, sql, params=()):
+        self.calls += 1
+        return self.db.execute(sql, params)
+
+
+def seeded_fleet(db, sources, targets, rounds):
+    """Every source's last rounds for every target, all through one shared hop: a few hops change route."""
+    now = int(time.time()) // st.STEP * st.STEP
+    for name in sources:
+        for k in range(rounds):
+            ts = now - k * st.STEP
+            pings = {t["id"]: [10.0 + i % 3] * 4 for i, t in enumerate(targets)}
+            traces = {t["id"]: [hop(1, "10.0.0.1"), hop(2, f"10.9.{k % 2}.1")] for t in targets}
+            st.store(db, *st.round_rows(name, ts, pings, traces), ts)
+    return now
+
+
+def test_board_reads_in_bulk():
+    """250 targets, 3 sites: a board reads in chunks of targets (about sites x targets / 100 statements, not sites
+    squared), and the merged board is the same as one statement per target gives (BULK = 1)."""
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "bulk.db")
+        st.init_db(db, "local")
+        sources = ["local", "porto", "braga"]
+        targets = [target(f"t{i:03d}") for i in range(250)]
+        st.Handler.sources, st.Handler.targets = sources, targets
+        now = seeded_fleet(db, sources, targets, 12)
+        chunks = math.ceil(len(targets) / 100)          # the chunk size the reads use
+        saved = getattr(st, "BULK_CHUNK", 100)
+        try:
+            with st.db_open(db) as c:
+                one = Counting(c)
+                st.board(one, sources, "local", targets, 86400, now)
+                assert one.calls <= 4 * chunks + 12, one.calls               # its pings and routes, and two sites' 24 h
+                st.BOARD_CACHE.clear()
+                counted = Counting(c)
+                merged = st.Handler.fresh_board(counted, st.ALL, 86400, now)[0]
+                assert counted.calls <= len(sources) * 4 * chunks + 30, counted.calls
+                st.BOARD_CACHE.clear()
+                st.BULK_CHUNK = 1                                             # one statement per target: the old reads
+                per_target = st.Handler.fresh_board(c, st.ALL, 86400, now)[0]
+                assert per_target == merged
+        finally:
+            st.BULK_CHUNK = saved
+            st.BOARD_CACHE.clear()
+
+
+def test_metrics_of_a_stopped_site_have_only_status_and_last_round():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "metrics.db")
+        st.init_db(db, "local")
+        now = int(time.time()) // st.STEP * st.STEP
+        old, new = target("old"), target("new")
+        st.store(db, *st.round_rows("local", now - 3600, {"old": [10.0, 12.0], "new": [10.0]}, {}), now - 3600)
+        st.store(db, *st.round_rows("local", now, {"new": [11.0]}, {}), now)
+        with st.db_open(db) as c:
+            text = st.metrics(c, ["local"], [old, new], now)
+        lines = text.splitlines()
+        assert any(l.startswith('smoketrace_status{target="old",') and l.endswith(" 4") for l in lines)    # stale: 4
+        assert any(l.startswith('smoketrace_last_round_timestamp_seconds{target="old",') for l in lines)
+        for frozen in ("median_seconds", "loss_ratio", "jitter_seconds", "route_changes_24h"):
+            assert f'smoketrace_{frozen}{{target="old",' not in text, frozen
+        assert 'smoketrace_median_seconds{target="new",' in text                   # a live site keeps its figures
+
+
+def test_store_leaves_old_rows_to_prune_and_prune_runs_beside_writers():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "prune.db")
+        st.init_db(db, "local")
+        now = int(time.time()) // st.STEP * st.STEP
+        old = now - 40 * 86400
+        with st.db_open(db) as c:                      # a target no longer configured, 40 days old
+            c.executemany("INSERT INTO ping VALUES (?,?,?,?,?,?,?)",
+                          [("local", "gone", old + k * st.STEP, 10.0, 0.0, 1.0, "[10.0]") for k in range(1200)])
+            c.executemany("INSERT INTO rounds VALUES (?, ?)", [("local", old + k * st.STEP) for k in range(1200)])
+        st.store(db, *st.round_rows("local", now, {"t": [10.0]}, {}), now)
+        with st.db_open(db) as c:
+            assert c.execute("SELECT COUNT(*) FROM ping WHERE target='gone'").fetchone()[0] == 1200   # not in store()
+        errors = []
+
+        def writer():                                  # the rounds keep coming while the prune runs
+            try:
+                for k in range(40):
+                    st.store(db, *st.round_rows("local", now - k * st.STEP, {"t": [11.0]}, {}), now)
+            except Exception as e:
+                errors.append(repr(e))
+        w = threading.Thread(target=writer)
+        w.start()
+        st.prune(db, now)
+        w.join()
+        assert not errors, errors
+        cut = now - st.RETENTION_DAYS * 86400
+        with st.db_open(db) as c:
+            assert c.execute("SELECT COUNT(*) FROM ping WHERE ts<?", (cut,)).fetchone()[0] == 0
+            assert c.execute("SELECT COUNT(*) FROM rounds WHERE ts<?", (cut,)).fetchone()[0] == 0
+            assert c.execute("SELECT COUNT(*) FROM ping WHERE target='t'").fetchone()[0] == 40     # 40 rounds, one each
+
+
+def test_unused_hop_names_go_when_there_are_many():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "ptr.db")
+        st.init_db(db, "local")
+        ips = [f"10.20.{i // 250}.{i % 250 + 1}" for i in range(10500)]
+        with st.db_open(db) as c:
+            c.executemany("INSERT INTO ptr VALUES (?, ?, ?)", [(ip, "name", 5) for ip in ips])
+            c.executemany("INSERT INTO ptr VALUES (?, ?, ?)", [("10.30.0.1", "", 0)])     # not looked up yet: kept
+            c.execute("INSERT INTO path VALUES ('local', 't', 600, ?)", (f"{ips[0]},,{ips[1]}",))
+        st.prune_names(db)
+        with st.db_open(db) as c:
+            left = {r[0] for r in c.execute("SELECT ip FROM ptr")}
+            assert ips[0] in left and ips[1] in left and "10.30.0.1" in left
+            assert len(left) == 2 + 1 and ips[2] not in left      # all but the 2 in a route, and the unlooked-up one
+
+
+def test_transient_errors_are_retried_and_others_are_not():
+    st_err = st.sqlite3.OperationalError
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d, "busy.db")
+        st.init_db(path, "local")
+        holder = st.sqlite3.connect(path, timeout=0)
+        holder.execute("BEGIN IMMEDIATE")                 # a real busy error, with its SQLite code
+        try:
+            holder2 = st.sqlite3.connect(path, timeout=0)
+            try:
+                holder2.execute("BEGIN IMMEDIATE")
+                raise AssertionError("the lock was free")
+            except st_err as e:
+                assert st.transient(e)
+            finally:
+                holder2.close()
+        finally:
+            holder.rollback()
+            holder.close()
+    assert st.transient(Exception(1213, "deadlock"))
+    assert not st.transient(Exception(1064, "syntax error"))
+    tries = []
+
+    def flaky():
+        tries.append(1)
+        if len(tries) < 3:
+            raise Exception(1205, "lock wait timeout")
+        return "done"
+    assert st.with_retry(flaky) == "done" and len(tries) == 3
+    once = []
+
+    def broken():
+        once.append(1)
+        raise Exception(1064, "syntax error")
+    try:
+        st.with_retry(broken)
+        raise AssertionError("not retried, not raised")
+    except Exception as e:
+        assert e.args[0] == 1064 and len(once) == 1
+
+
+def test_a_writer_takes_the_write_lock_before_it_reads():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d, "lock.db")
+        st.init_db(path, "local")
+        with st.db_open(path, write=True):
+            other = st.sqlite3.connect(path, timeout=0)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                raise AssertionError("a second writer got in while the first was at its reads")
+            except st.sqlite3.OperationalError:
+                pass
+            finally:
+                other.close()
+
+
+def test_copy_from_an_older_database_with_an_extra_column():
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = Path(d, "old.db"), Path(d, "new.db")
+        with st.db_open(src) as c:                      # no path, rounds, site, asn, ptr or meta; an extra column
+            c.execute("CREATE TABLE ping (source TEXT, target TEXT, ts INTEGER, median REAL, loss REAL, jitter REAL,"
+                      " rtts TEXT, note TEXT, PRIMARY KEY (source, target, ts)) WITHOUT ROWID")
+            c.execute("CREATE TABLE trace (source TEXT, target TEXT, ts INTEGER, hops TEXT,"
+                      " PRIMARY KEY (source, target, ts)) WITHOUT ROWID")
+            c.executemany("INSERT INTO ping VALUES ('local', 't', ?, 10.0, 0.0, 1.0, '[10.0]', 'x')",
+                          [(k * st.STEP,) for k in range(5200)])          # more than one copy page
+        st.init_db(dst, "local")
+        st.copy_db(src, dst)
+        with st.db_open(dst) as c:
+            assert c.execute("SELECT COUNT(*) FROM ping").fetchone()[0] == 5200
+            assert c.execute("SELECT MAX(ts) FROM ping").fetchone()[0] == 5199 * st.STEP
+
+
+def test_store_writes_only_placeholder_values():
+    """PyMySQL sends an executemany as one batch only when every value is a placeholder: no NULL or 0 literal."""
+    import re
+    from contextlib import contextmanager
+    seen, real = [], st.db_open
+
+    class Recording:
+        def __init__(self, db):
+            self.db = db
+
+        def execute(self, sql, params=()):
+            seen.append(sql)
+            return self.db.execute(sql, params)
+
+        def executemany(self, sql, rows):
+            seen.append(sql)
+            return self.db.executemany(sql, rows)
+
+    @contextmanager
+    def recording(path, *a, **k):
+        with real(path) as db:
+            yield Recording(db)
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "sql.db")
+        st.init_db(db, "local")
+        hops = [hop(1, "10.0.0.1", asn="AS64500"), hop(2, "10.0.0.2")]
+        st.db_open = recording
+        try:
+            st.store(db, *st.round_rows("local", 600, {"t": [10.0]}, {"t": hops}), 600)
+        finally:
+            st.db_open = real
+    values = [s.split(" VALUES ", 1)[1] for s in seen if " VALUES " in s]
+    assert len(values) >= 6
+    for v in values:
+        assert re.fullmatch(r"\((\?,?\s*)+\)", v.strip()), v
+
+
+def test_every_round_never_repeats_a_round_and_stops():
+    """The clock goes back past the step that just ran: the step 300 that was never run is run (a guard on the
+    last step would wait a day), no step runs twice, no sleep is longer than a step, and STOP ends the loop."""
+    import types
+    clock, ran = {"now": 1000.0}, []
+
+    class Stop:
+        calls = 0
+
+        def is_set(self):
+            return len(ran) >= 3
+
+        def wait(self, secs):
+            self.calls += 1
+            assert secs <= st.STEP
+            clock["now"] += secs
+            if self.calls == 1:
+                clock["now"] -= 700                   # to 500 s: the step 300, not run yet
+    saved = st.STOP, st.time, st.log
+    st.STOP, st.log = Stop(), (lambda msg: None)
+    st.time = types.SimpleNamespace(time=lambda: clock["now"], monotonic=time.monotonic)
+    try:
+        st.every_round(ran.append)
+    finally:
+        st.STOP, st.time, st.log = saved
+    assert ran == [900, 300, 600] and len(set(ran)) == len(ran), ran
+
+
+def test_a_round_that_took_less_than_a_step_from_its_real_start_is_not_reported():
+    """A round begun 200 s into its step and taking 150 s overran nothing: it is not logged as 350 s."""
+    import types
+    clock, lines, mono = {"now": 300.0 + 200}, [], iter([0.0, 150.0])
+    ran = []
+
+    class Stop:
+        def is_set(self):
+            return len(ran) >= 1
+
+        def wait(self, secs):
+            pass
+    saved = st.STOP, st.time, st.log
+    st.STOP = Stop()
+    st.time = types.SimpleNamespace(time=lambda: clock["now"], monotonic=lambda: next(mono))
+    st.log = lines.append
+    def round_takes_150_s(ts):
+        ran.append(ts)
+        clock["now"] += 150.0                         # the wall clock moves on while the round runs
+    try:
+        st.every_round(round_takes_150_s)
+    finally:
+        st.STOP, st.time, st.log = saved
+    assert ran == [300] and not any("took" in x for x in lines), lines
+
+
+def child_that_stops_itself(body, after):
+    """A python child that runs body, and sends itself SIGTERM once after() says it is up: the same handler a real
+    SIGTERM reaches, on every OS (_thread.interrupt_main runs a Python handler; Windows has SIGTERM as a name)."""
+    return ("import _thread, signal, sys, threading, time, urllib.request\n"
+            f"sys.path.insert(0, {str(st.HERE)!r})\n"
+            "def stop_when_up():\n"
+            f"    {after}\n"
+            "    _thread.interrupt_main(signal.SIGTERM)\n"
+            "threading.Thread(target=stop_when_up, daemon=True).start()\n" + body)
+
+
+def run_child(script, limit=60):
+    """Run the child: its exit code, and its output. A child that does not end in time fails the test."""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=limit)
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_sigterm_stops_the_demo_cleanly():
+    """The server stops with exit code 0, says so in its log, and leaves the database whole."""
+    import sqlite3
+    with tempfile.TemporaryDirectory() as d:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        after = ("while True:\n"
+                 f"        try:\n            urllib.request.urlopen('http://127.0.0.1:{port}/livez', timeout=1).read(); break\n"
+                 "        except OSError:\n            time.sleep(0.2)")
+        body = ("sys.argv = ['smoketrace.py', '--demo', '--bind', '127.0.0.1', '--port', '" + str(port) + "',"
+                f" '--db', {str(Path(d, 'stop.db'))!r}]\n"
+                "import smoketrace\nsmoketrace.main()\n")
+        code, out = run_child(child_that_stops_itself(body, after))
+        assert code == 0 and "stopped" in out, (code, out[-800:])
+        c = sqlite3.connect(Path(d, "demo.db"))
+        try:
+            assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            c.close()
+
+
+def test_sigterm_ends_an_agent_whose_round_is_stuck_in_a_trace():
+    """A push agent with a trace still running when SIGTERM comes: it exits with code 0 at once, not after the
+    traceroute (the pool would otherwise wait for it)."""
+    after = ("while not globals().get('ticks'):\n        time.sleep(0.05)\n    time.sleep(0.5)")     # a trace has started
+    body = ("import json\nimport smoketrace as st\n"
+            "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+            "ticks = []\n"
+            "class Fake(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+            "        target = st.make_target('t1', 'g', 'T1', '10.0.0.9')\n"
+            "        self.wfile.write(json.dumps({'step': 300, 'pings': 20, 'trace_step': None, 'latest': None,\n"
+            "                                     'targets': [st.agent_view(target)]}).encode())\n"
+            "    def do_POST(self):\n"
+            "        self.rfile.read(int(self.headers.get('Content-Length') or 0))\n"
+            "        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()\n"
+            "        self.wfile.write(b'{}')\n"
+            "    def log_message(self, *_):\n        pass\n"
+            "srv = ThreadingHTTPServer(('127.0.0.1', 0), Fake)\n"
+            "threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+            "def ping(targets, ts):\n    return {t['id']: [1.0] * 20 for t in targets}\n"
+            "def trace(t, ts):\n    ticks.append(ts)\n    time.sleep(60)\n    return []\n"
+            "st.run_agent(f'http://127.0.0.1:{srv.server_address[1]}', 'tok', ping, trace)\n")
+    code, out = run_child(child_that_stops_itself(body, after), limit=30)
+    assert code == 0 and "stopped" in out, (code, out[-800:])
+
+
+def test_a_failed_upgrade_leaves_the_old_schema_whole():
+    """The 0.1 schema upgrade fails on its second rename: the first rename must not stay (one transaction)."""
+    with tempfile.TemporaryDirectory() as d:
+        db = Path(d, "old.db")
+        with st.db_open(db) as c:
+            c.execute("CREATE TABLE ping (target TEXT, ts INTEGER, median REAL, loss REAL, jitter REAL, rtts TEXT,"
+                      " PRIMARY KEY (target, ts)) WITHOUT ROWID")
+            c.execute("INSERT INTO ping VALUES ('t', 300, 10.0, 0.0, 1.0, '[10.0]')")
+            c.execute("CREATE VIEW trace AS SELECT 't' AS target, 0 AS ts, '[]' AS hops")    # a rename of it fails
+        try:
+            st.init_db(db, "local")
+            raise AssertionError("the upgrade should have failed")
+        except st.sqlite3.OperationalError:
+            pass
+        with st.db_open(db) as c:
+            assert [r[1] for r in c.execute("PRAGMA table_info(ping)")] == ["target", "ts", "median", "loss", "jitter", "rtts"]
+            assert c.execute("SELECT COUNT(*) FROM ping").fetchone()[0] == 1
+            assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='ping_v1'").fetchone()
+
+
+def test_copying_clears_the_route_backfill_mark():
+    with tempfile.TemporaryDirectory() as d:
+        a, b = Path(d, "a.db"), Path(d, "b.db")
+        for x in (a, b):
+            st.init_db(x, "local")
+        st.store(a, *st.round_rows("local", 300, {"t": [10.0]}, {"t": [hop(1, "a")]}), 300)
+        with st.db_open(b) as c:
+            c.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('path_backfill_v1', '1')")
+        st.copy_db(a, b)
+        with st.db_open(b) as c:
+            assert c.execute("SELECT COUNT(*) FROM meta WHERE k='path_backfill_v1'").fetchone()[0] == 0
+
+
+def test_compare_does_not_read_the_replies_when_it_does_not_bucket():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "cmp.db")
+        st.init_db(db, "local")
+        now = int(time.time()) // st.STEP * st.STEP
+        with st.db_open(db) as c:
+            c.execute("INSERT INTO ping VALUES ('local', 't', ?, 10.0, 0.0, 1.0, 'not json')", (now,))  # never read
+            c.execute("INSERT INTO ping VALUES ('local', 't', ?, 10.0, 0.0, 1.0, '[10.0]')", (now - st.STEP,))
+        with st.db_open(db) as c:
+            out = st.compare(c, ["local"], target("t"), 86400, now)
+        assert out["bucket"] == st.STEP and [p[1] for p in out["sources"][0]["points"]] == [10.0, 10.0]
+
+
+def test_a_new_config_bumps_the_generation_and_clears_the_boards():
+    saved = st.STEP, st.PINGS, dict(st.CONFIG), st.Handler.targets, st.Handler.agents, st.Handler.sources
+    try:
+        gen = st.CONFIG["gen"]
+        st.BOARD_CACHE[("local", 86400)] = (0, None, {}, b"{}", None)
+        st.apply_config(args(name="local"), {"step": 300, "pings": 20, "targets": [target("t")], "agents": {},
+                                             "files": [], "source": "demo", "edited": None})
+        assert st.CONFIG["gen"] == gen + 1 and not st.BOARD_CACHE
+    finally:
+        st.STEP, st.PINGS = saved[0], saved[1]
+        st.CONFIG.clear()
+        st.CONFIG.update(saved[2])
+        st.Handler.targets, st.Handler.agents, st.Handler.sources = saved[3], saved[4], saved[5]
+        st.BOARD_CACHE.clear()
+
+
+def test_a_site_edit_bumps_the_generation():
+    class Page:                                       # the handler's parts that edit_site uses
+        headers = {"Content-Type": "application/json"}
+
+        def __init__(self, db):
+            self.db, self.sources, self.agents, self.out = db, ["local"], {}, None
+
+        def site_list(self, db):
+            return {"sites": []}
+
+        def json(self, obj):
+            self.out = obj
+    saved = st.signed_in, st.editable_why
+    st.signed_in, st.editable_why = (lambda cookie: True), (lambda: None)
+    gen = st.CONFIG["gen"]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            db = new_db(d, "edit.db")
+            st.init_db(db, "local")
+            page = Page(db)
+            st.Handler.edit_site(page, json.dumps({"name": "local", "place": "Lisbon"}).encode())
+        assert page.out["ok"] and st.CONFIG["gen"] == gen + 1
+    finally:
+        st.signed_in, st.editable_why = saved
+
+
+def test_board_matches_the_old_reads_on_demo_data():
+    """Demo data, two sites, 24 h and 7 d: the 'all' board is the one the old reads give (one statement per target
+    and site, the old text, each site's board with no shared status memo, then merged)."""
+    old_text = {st.PING_SQL: "SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
+                st.PATH_SQL: "SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts"}
+
+    def one_per_target(db, sql, src, tids, since):
+        out = {}
+        for tid in tids:
+            rows = db.execute(old_text[sql], (src, tid, since)).fetchall()
+            if rows:
+                out[tid] = [tuple(r) for r in rows]
+        return out
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "oracle.db")
+        st.init_db(db, "local")
+        t0 = int(time.time())
+        targets = [st.make_target(st.slug(f"{g}-{n}"), g, n, **st.parse_host(h)) for g, n, h, _ in st.DEMO_TARGETS]
+        sources = ["local", "porto"]
+        for name, remote in (("local", False), ("porto", True)):
+            ping, trace = st.demo_probes(t0, remote)
+            st.seed_demo(db, name, targets, ping, trace, t0, days=2)
+        st.Handler.sources, st.Handler.targets = sources, targets
+        saved_reads = st.bulk_rows
+        try:
+            with st.db_open(db) as c:
+                assert "spark" not in st.summary(c, "local", targets[0], t0, full=False)      # target detail's summary
+                for rng in (86400, 7 * 86400):
+                    st.bulk_rows = one_per_target
+                    try:
+                        expected = st.merge_boards([st.board(c, sources, s, targets, rng, t0) for s in sources])
+                    finally:
+                        st.bulk_rows = saved_reads
+                    st.BOARD_CACHE.clear()
+                    got = st.Handler.fresh_board(c, st.ALL, rng, t0)[0]
+                    assert len(expected["targets"]) >= 40 and any(x["sev"].strip(".") for x in expected["targets"])
+                    assert got == expected, rng
+                    st.BOARD_CACHE.clear()
+        finally:
+            st.bulk_rows = saved_reads
+            st.BOARD_CACHE.clear()
+
+
+def test_many_agents_push_at_once():
+    """Eight agents push 3 rounds of 40 targets at the same moment, with the daily prune running beside them."""
+    with tempfile.TemporaryDirectory() as d:
+        names = [f"site{i}" for i in range(8)]
+        db, srv, url = server_with(d, sources=["local", *names], targets=[target(f"t{i}") for i in range(40)],
+                                   agents={n: {"token": f"{n}-{TOKEN}", "url": None} for n in names})
+        now, go, errors = int(time.time()) // st.STEP * st.STEP, threading.Barrier(len(names)), []
+        hops = [{"ttl": k, "ip": f"10.0.0.{k}", "asn": "AS64500", "loss": 0, "avg": 1.0} for k in range(1, 9)]
+
+        def push(n):
+            go.wait()
+            try:
+                for r in range(3):
+                    call(url + "/api/agent/push",
+                         {"ts": now - r * st.STEP, "pings": {f"t{i}": [1.0] * 20 for i in range(40)},
+                          "traces": {f"t{i}": hops for i in range(40)}}, token=f"{n}-{TOKEN}")
+            except Exception as e:
+                errors.append(repr(e))
+        def prune_once():
+            try:
+                st.prune(db, now)
+            except Exception as e:
+                errors.append(repr(e))
+        try:
+            ts = [threading.Thread(target=push, args=(n,)) for n in names]
+            ts.append(threading.Thread(target=prune_once))
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            assert not errors, errors
+            with st.db_open(db) as c:
+                for table in ("ping", "trace", "path"):
+                    assert c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 8 * 3 * 40, table
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_board_made_under_an_old_config_is_not_kept():
+    """A config applied while a board is made clears the cache first: that board must not land after the clear."""
+    import gzip
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "gen.db")
+        st.init_db(db, "local")
+        st.Handler.sources, st.Handler.targets = ["local"], [target("t")]
+        now = int(time.time()) // st.STEP * st.STEP
+        saved_board = st.board
+
+        def board_then_new_config(*a, **k):
+            out = saved_board(*a, **k)
+            with st.CACHE_LOCK:                       # what apply_config does, while this board is still being made
+                st.CONFIG["gen"] += 1
+                st.BOARD_CACHE.clear()
+            return out
+        st.BOARD_CACHE.clear()
+        st.board = board_then_new_config
+        try:
+            with st.db_open(db) as c:
+                st.Handler.fresh_board(c, "local", 86400, now)
+            assert ("local", 86400) not in st.BOARD_CACHE
+        finally:
+            st.board = saved_board
+            st.BOARD_CACHE.clear()
+
+
+def test_boards_keep_their_gzipped_bytes_and_no_shared_cache_for_answers():
+    import gzip
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "gzip.db")
+        st.init_db(db, "local")
+        st.Handler.sources, st.Handler.targets = ["local"], [target("t")]
+        now = int(time.time()) // st.STEP * st.STEP
+        try:
+            with st.db_open(db) as c:
+                data, body, gz = st.Handler.fresh_board(c, "local", 86400, now)
+            cached = st.BOARD_CACHE[("local", 86400)]
+            assert cached[3] == body and gzip.decompress(cached[4]) == body and gz == cached[4]
+            assert not hasattr(st, "gzipped")         # no lru_cache that one-off answers would evict boards from
+        finally:
+            st.BOARD_CACHE.clear()
+
+
+def test_a_board_that_cannot_start_its_refresh_is_not_stuck():
+    class NoThreads:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    saved = st.threading.Thread
+    st.REFRESHING.discard(("local", 86400))
+    st.threading.Thread = NoThreads
+    try:
+        st.refresh_board("local", 86400)
+        assert ("local", 86400) not in st.REFRESHING          # the next viewer asks again, rather than never
+    finally:
+        st.threading.Thread = saved
+        st.REFRESHING.discard(("local", 86400))
+
+
+def test_concurrent_scrapes_compute_metrics_once():
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved, calls = st.metrics, []
+
+        def slow_metrics(*a, **k):
+            calls.append(1)
+            time.sleep(0.3)                           # the others arrive while this one is still computing
+            return saved(*a, **k)
+        st.metrics = slow_metrics
+        st.Handler.metrics_cache = (0, None, "")
+        try:
+            def scrape():
+                urllib.request.urlopen(url + "/metrics", timeout=5).read()
+            threads = [threading.Thread(target=scrape) for _ in range(4)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            assert len(calls) == 1, len(calls)
+        finally:
+            st.metrics = saved
+            st.Handler.metrics_cache = (0, None, "")
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
