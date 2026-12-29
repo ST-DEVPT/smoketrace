@@ -19,6 +19,8 @@
   .shot { position: absolute; left: 602px; top: 60px; width: 630px; height: 501px; border-radius: 10px; overflow: hidden; border: 1px solid #3a3834; box-sizing: border-box; }
   .shot img { display: block; width: 100%; height: 100%; }
   .caption { position: absolute; left: 602px; top: 574px; width: 630px; font: 20px/1.4 "Plex Mono", monospace; color: #aaa79f; }
+  .routes { position: absolute; left: 72px; top: 420px; width: 490px; height: 170px; }
+  .routes text { font: 18px "Plex Mono", monospace; fill: #aaa79f; }
   .strip { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; display: flex; gap: 4px; }
   .strip i { height: 100%; }
 </style>
@@ -31,6 +33,23 @@
   </div>
   <div class="shot"><img src="chart.jpg" alt=""></div>
   <div class="caption">The route changes at hop 5. Latency follows.</div>
+  <svg class="routes" viewBox="0 0 490 170" width="490" height="170" aria-hidden="true">
+    <!-- the two routes as the chart draws them: the shared hops, the split, route B's red hop 5, route A on -->
+    <g fill="none" stroke-width="4" stroke-linecap="round">
+      <path d="M10 40 H160" stroke="#6eb0cf"/>
+      <path d="M160 40 H310" stroke="#6eb0cf"/>
+      <path d="M160 40 L185 110 H210 L235 40" stroke="#b69ae0"/>
+    </g>
+    <g fill="#111110" stroke-width="3">
+      <circle cx="10" cy="40" r="6" stroke="#6eb0cf"/><circle cx="60" cy="40" r="6" stroke="#6eb0cf"/>
+      <circle cx="110" cy="40" r="6" stroke="#6eb0cf"/><circle cx="160" cy="40" r="6" stroke="#6eb0cf"/>
+      <circle cx="210" cy="40" r="6" stroke="#6eb0cf"/><circle cx="260" cy="40" r="6" stroke="#6eb0cf"/><circle cx="310" cy="40" r="6" stroke="#6eb0cf"/>
+      <circle cx="210" cy="110" r="8" stroke="#e24a43" fill="#e24a43"/>
+    </g>
+    <text x="232" y="148">hop 5: loss starts here</text>
+    <text x="190" y="20" fill="#b69ae0">B</text>
+    <text x="318" y="46" fill="#6eb0cf">A</text>
+  </svg>
   <div class="strip"><i style="flex:5;background:#6eb0cf"></i><i style="flex:2;background:#b69ae0"></i><i style="flex:4;background:#6eb0cf"></i><i style="flex:1;background:#5fbf9f"></i></div>
 </body>
 </html>

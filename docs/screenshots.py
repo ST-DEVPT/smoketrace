@@ -175,7 +175,7 @@ def shoot():
         card.goto((ROOT / "docs" / "social" / "preview.html").as_uri())
         card.evaluate("src => { document.querySelector('.shot img').src = src; }", (DOCS / "social" / "chart.jpg").as_uri())
         card.wait_for_function("document.querySelector('.shot img').naturalWidth > 0")
-        boxes = card.evaluate("""() => [...document.querySelectorAll('.text, .text h1, .text p, .sub, .caption, .shot, .brand img')]
+        boxes = card.evaluate("""() => [...document.querySelectorAll('.text, .text h1, .text p, .sub, .caption, .shot, .routes, .routes text, .brand img')]
             .map(e => { const r = e.getBoundingClientRect(); return [e.className || e.tagName, r.left, r.top, r.right, r.bottom]; })""")
         bad = [b for b in boxes if b[1] < 0 or b[2] < 0 or b[3] > 1280 or b[4] > 640]
         assert not bad, f"a box passes the card's 1280 x 640 canvas: {bad}"
