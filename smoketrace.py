@@ -822,7 +822,8 @@ class Lossy:
         self.fresh, self.before = now - self.before, (self.before - set(pings)) | now
 
 
-ROUNDS = itertools.count()     # ponytail: one count for every collector in the process; per-collector counts need the callers changed
+# turns taken, from the clock's own number so that a restart does not begin with the same slice every time
+ROUNDS = itertools.count(int(time.time()) // STEP)     # ponytail: one count per process; the server and an agent run one collector each
 
 
 def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None):
