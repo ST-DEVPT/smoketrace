@@ -1769,6 +1769,137 @@ def test_sigterm_ends_an_agent_whose_round_is_stuck_in_a_trace():
     assert code == 0 and "stopped" in out, (code, out[-800:])
 
 
+def test_a_failed_upgrade_leaves_the_old_schema_whole():
+    """The 0.1 schema upgrade fails on its second rename: the first rename must not stay (one transaction)."""
+    with tempfile.TemporaryDirectory() as d:
+        db = Path(d, "old.db")
+        with st.db_open(db) as c:
+            c.execute("CREATE TABLE ping (target TEXT, ts INTEGER, median REAL, loss REAL, jitter REAL, rtts TEXT,"
+                      " PRIMARY KEY (target, ts)) WITHOUT ROWID")
+            c.execute("INSERT INTO ping VALUES ('t', 300, 10.0, 0.0, 1.0, '[10.0]')")
+            c.execute("CREATE VIEW trace AS SELECT 't' AS target, 0 AS ts, '[]' AS hops")    # a rename of it fails
+        try:
+            st.init_db(db, "local")
+            raise AssertionError("the upgrade should have failed")
+        except st.sqlite3.OperationalError:
+            pass
+        with st.db_open(db) as c:
+            assert [r[1] for r in c.execute("PRAGMA table_info(ping)")] == ["target", "ts", "median", "loss", "jitter", "rtts"]
+            assert c.execute("SELECT COUNT(*) FROM ping").fetchone()[0] == 1
+            assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='ping_v1'").fetchone()
+
+
+def test_copying_clears_the_route_backfill_mark():
+    with tempfile.TemporaryDirectory() as d:
+        a, b = Path(d, "a.db"), Path(d, "b.db")
+        for x in (a, b):
+            st.init_db(x, "local")
+        st.store(a, *st.round_rows("local", 300, {"t": [10.0]}, {"t": [hop(1, "a")]}), 300)
+        with st.db_open(b) as c:
+            c.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('path_backfill_v1', '1')")
+        st.copy_db(a, b)
+        with st.db_open(b) as c:
+            assert c.execute("SELECT COUNT(*) FROM meta WHERE k='path_backfill_v1'").fetchone()[0] == 0
+
+
+def test_compare_does_not_read_the_replies_when_it_does_not_bucket():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "cmp.db")
+        st.init_db(db, "local")
+        now = int(time.time()) // st.STEP * st.STEP
+        with st.db_open(db) as c:
+            c.execute("INSERT INTO ping VALUES ('local', 't', ?, 10.0, 0.0, 1.0, 'not json')", (now,))  # never read
+            c.execute("INSERT INTO ping VALUES ('local', 't', ?, 10.0, 0.0, 1.0, '[10.0]')", (now - st.STEP,))
+        with st.db_open(db) as c:
+            out = st.compare(c, ["local"], target("t"), 86400, now)
+        assert out["bucket"] == st.STEP and [p[1] for p in out["sources"][0]["points"]] == [10.0, 10.0]
+
+
+def test_a_new_config_bumps_the_generation_and_clears_the_boards():
+    saved = st.STEP, st.PINGS, dict(st.CONFIG), st.Handler.targets, st.Handler.agents, st.Handler.sources
+    try:
+        gen = st.CONFIG["gen"]
+        st.BOARD_CACHE[("local", 86400)] = (0, None, {}, b"{}", None)
+        st.apply_config(args(name="local"), {"step": 300, "pings": 20, "targets": [target("t")], "agents": {},
+                                             "files": [], "source": "demo", "edited": None})
+        assert st.CONFIG["gen"] == gen + 1 and not st.BOARD_CACHE
+    finally:
+        st.STEP, st.PINGS = saved[0], saved[1]
+        st.CONFIG.clear()
+        st.CONFIG.update(saved[2])
+        st.Handler.targets, st.Handler.agents, st.Handler.sources = saved[3], saved[4], saved[5]
+        st.BOARD_CACHE.clear()
+
+
+def test_a_site_edit_bumps_the_generation():
+    class Page:                                       # the handler's parts that edit_site uses
+        headers = {"Content-Type": "application/json"}
+
+        def __init__(self, db):
+            self.db, self.sources, self.agents, self.out = db, ["local"], {}, None
+
+        def site_list(self, db):
+            return {"sites": []}
+
+        def json(self, obj):
+            self.out = obj
+    saved = st.signed_in, st.editable_why
+    st.signed_in, st.editable_why = (lambda cookie: True), (lambda: None)
+    gen = st.CONFIG["gen"]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            db = new_db(d, "edit.db")
+            st.init_db(db, "local")
+            page = Page(db)
+            st.Handler.edit_site(page, json.dumps({"name": "local", "place": "Lisbon"}).encode())
+        assert page.out["ok"] and st.CONFIG["gen"] == gen + 1
+    finally:
+        st.signed_in, st.editable_why = saved
+
+
+def test_board_matches_the_old_reads_on_demo_data():
+    """Demo data, two sites, 24 h and 7 d: the 'all' board is the one the old reads give (one statement per target
+    and site, the old text, each site's board with no shared status memo, then merged)."""
+    old_text = {st.PING_SQL: "SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
+                st.PATH_SQL: "SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts"}
+
+    def one_per_target(db, sql, src, tids, since):
+        out = {}
+        for tid in tids:
+            rows = db.execute(old_text[sql], (src, tid, since)).fetchall()
+            if rows:
+                out[tid] = [tuple(r) for r in rows]
+        return out
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "oracle.db")
+        st.init_db(db, "local")
+        t0 = int(time.time())
+        targets = [st.make_target(st.slug(f"{g}-{n}"), g, n, **st.parse_host(h)) for g, n, h, _ in st.DEMO_TARGETS]
+        sources = ["local", "porto"]
+        for name, remote in (("local", False), ("porto", True)):
+            ping, trace = st.demo_probes(t0, remote)
+            st.seed_demo(db, name, targets, ping, trace, t0, days=2)
+        st.Handler.sources, st.Handler.targets = sources, targets
+        saved_reads = st.bulk_rows
+        try:
+            with st.db_open(db) as c:
+                assert "spark" not in st.summary(c, "local", targets[0], t0, full=False)      # target detail's summary
+                for rng in (86400, 7 * 86400):
+                    st.bulk_rows = one_per_target
+                    try:
+                        expected = st.merge_boards([st.board(c, sources, s, targets, rng, t0) for s in sources])
+                    finally:
+                        st.bulk_rows = saved_reads
+                    st.BOARD_CACHE.clear()
+                    got = st.Handler.fresh_board(c, st.ALL, rng, t0)[0]
+                    assert len(expected["targets"]) >= 40 and any(x["sev"].strip(".") for x in expected["targets"])
+                    assert got == expected, rng
+                    st.BOARD_CACHE.clear()
+        finally:
+            st.bulk_rows = saved_reads
+            st.BOARD_CACHE.clear()
+
+
 def test_many_agents_push_at_once():
     """Eight agents push 3 rounds of 40 targets at the same moment, with the daily prune running beside them."""
     with tempfile.TemporaryDirectory() as d:
