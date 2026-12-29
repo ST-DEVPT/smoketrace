@@ -2712,6 +2712,53 @@ def test_source_alerts_keep_their_state_in_the_table():
 
 
 # verifier 4E: an alert is sent only after its state commits, a Retry-After of nan is retried, a stop waits for a send
+def test_an_alert_is_sent_only_after_its_state_commits():
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        st.Handler.targets = [target("t"), target("u")]
+        base = int(time.time()) // 300 * 300 - 900
+
+        def put2(i, rtts):
+            ts = base + i * 300
+            st.store(db, *st.round_rows("local", ts, {"t": rtts, "u": rtts}, {"t": [], "u": []}), ts)
+        put2(0, OK)
+        put2(1, OK)
+        alerts.check(db, "local")                # the first look: remembered
+        with st.db_open(db) as c:                # the save of u's new state fails inside check's transaction
+            c.execute("CREATE TRIGGER boom BEFORE INSERT ON alert_state WHEN NEW.target='u' AND NEW.status='crit' "
+                      "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        put2(2, CRIT)
+        put2(3, CRIT)
+        try:
+            alerts.check(db, "local")
+        except Exception as e:
+            assert "injected" in str(e), e
+        else:
+            raise AssertionError("the injected failure did not reach check")
+        assert sent == [], sent                  # rolled back: nothing was sent
+        with st.db_open(db) as c:
+            c.execute("DROP TRIGGER boom")
+        alerts.check(db, "local")                # decided again from the database: each change once
+        assert sorted((e["target"], e["level"]) for e in sent) == [("t", "crit"), ("u", "crit")], sent
+        sent.clear()                             # the same for an agent that goes quiet
+        st.store(db, *st.round_rows("porto", base, {"t": OK}, {}), base)
+        alerts.sources(db, base + 10)            # seen: remembered
+        with st.db_open(db) as c:
+            c.execute("CREATE TRIGGER boom2 BEFORE INSERT ON alert_state WHEN NEW.source='porto' AND NEW.status='silent' "
+                      "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        try:
+            alerts.sources(db, base + 5000)
+        except Exception as e:
+            assert "injected" in str(e), e
+        else:
+            raise AssertionError("the injected failure did not reach sources")
+        assert sent == [], sent
+        with st.db_open(db) as c:
+            c.execute("DROP TRIGGER boom2")
+        alerts.sources(db, base + 5000)
+        assert [e["source"] for e in sent] == ["porto"], sent
+
+
 def test_a_retry_after_that_is_not_a_number_is_retried():
     got = []
 
