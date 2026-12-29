@@ -823,10 +823,13 @@ def asn_namer(path):
                     asn, prefix, cc = origin(ip)
                 except (OSError, ValueError, IndexError, struct.error):
                     continue                    # asked again in a minute
-                with db_open(path) as db:
-                    db.execute("UPDATE site SET asn=?, prefix=?, cc=? WHERE name=? AND ip=?", (asn, prefix, cc, name, ip))
-                    if asn:
-                        db.execute("INSERT OR IGNORE INTO asn VALUES (?, NULL, 0)", (asn,))
+                def write(asn=asn, prefix=prefix, cc=cc, name=name, ip=ip):
+                    with db_open(path, write=True) as db:
+                        db.execute("UPDATE site SET asn=?, prefix=?, cc=? WHERE name=? AND ip=?",
+                                   (asn, prefix, cc, name, ip))
+                        if asn:
+                            db.execute("INSERT OR IGNORE INTO asn (asn, ts) VALUES (?, ?)", (asn, 0))
+                with_retry(write)
             with db_open(path) as db:
                 todo = [r[0] for r in db.execute(
                     "SELECT asn FROM asn WHERE name IS NULL OR (name = '' AND ts < ?) LIMIT 50", (time.time() - 86400,))]
@@ -836,8 +839,10 @@ def asn_namer(path):
                     name = txt[0].split("|")[-1].strip() if txt else ""
                 except (OSError, IndexError, struct.error):
                     name = ""
-                with db_open(path) as db:
-                    db.execute("UPDATE asn SET name=?, ts=? WHERE asn=?", (name, int(time.time()), asn))
+                def write_name(name=name, asn=asn):
+                    with db_open(path, write=True) as db:
+                        db.execute("UPDATE asn SET name=?, ts=? WHERE asn=?", (name, int(time.time()), asn))
+                with_retry(write_name)
         except Exception as e:
             log(f"AS names: {e}")
         time.sleep(60)
@@ -864,11 +869,13 @@ def name_hops(path, lookup=socket.gethostbyaddr, now=None):
     public = [ip for ip in todo if site_ip(ip)]
     with ThreadPoolExecutor(max_workers=16) as pool:
         names = dict(zip(public, pool.map(lambda ip: ptr_name(ip, lookup), public)))
-    with db_open(path) as db:
-        db.executemany("UPDATE ptr SET name=?, ts=? WHERE ip=?", [(n, now, ip) for ip, n in names.items() if n])
-        # nothing answered: "no name" only where none was known, so a resolver blip does not wipe the names
-        db.executemany("UPDATE ptr SET name=COALESCE(name, ''), ts=? WHERE ip=?",
-                       [(now, ip) for ip in todo if not names.get(ip)])
+    def write():
+        with db_open(path, write=True) as db:
+            db.executemany("UPDATE ptr SET name=?, ts=? WHERE ip=?", [(n, now, ip) for ip, n in names.items() if n])
+            # nothing answered: "no name" only where none was known, so a resolver blip does not wipe the names
+            db.executemany("UPDATE ptr SET name=COALESCE(name, ''), ts=? WHERE ip=?",
+                           [(now, ip) for ip in todo if not names.get(ip)])
+    with_retry(write)
 
 
 def ptr_namer(path):
@@ -1267,11 +1274,17 @@ def mariadb_connect(url):
 
 
 @contextmanager
-def db_open(path):
-    """One transaction: committed when the block ends, rolled back when it raises. SQLite or MariaDB (db_kind)."""
+def db_open(path, write=False):
+    """One transaction: committed when the block ends, rolled back when it raises. SQLite or MariaDB (db_kind).
+    write=True takes SQLite's write lock at the start (BEGIN IMMEDIATE): a writer waits for it there, not after its
+    reads, where another writer's commit would fail it. Readers leave it off, or every page view would queue behind
+    every round."""
     if db_kind(path) == "sqlite":
         db = sqlite3.connect(path, timeout=30)
         try:
+            db.execute("PRAGMA synchronous=NORMAL")     # WAL: a crash may lose the last commits, never the file
+            if write:
+                db.execute("BEGIN IMMEDIATE")
             with db:
                 yield db
         finally:
@@ -1306,6 +1319,25 @@ def db_open(path):
         conn.close()
 
 
+def transient(e):
+    """A lock that a moment later may be free (SQLite busy; MariaDB deadlock, lock wait timeout) or a connection
+    dropped under us (MariaDB gone away, lost): another try, with a new connection, can get past it."""
+    code = (e.args or (None,))[0]
+    return code in (1205, 1213, 2006, 2013) or getattr(e, "sqlite_errorcode", 0) & 0xFF == 5     # 5: SQLITE_BUSY
+
+
+def with_retry(fn, tries=5):
+    """fn() again after a transient error (see transient). Every write it is used for repeats safely: rows are
+    replaced or ignored by key, and deletes are windows."""
+    for attempt in range(tries):
+        try:
+            return fn()
+        except Exception as e:
+            if not transient(e) or attempt == tries - 1:
+                raise
+            time.sleep(random.uniform(0.05, 0.5) * (attempt + 1))
+
+
 def reset_db(path):
     """Everything gone (the demo starts from nothing): the SQLite file, or smoketrace's tables in MariaDB."""
     if db_kind(path) == "sqlite":
@@ -1317,26 +1349,64 @@ def reset_db(path):
             db.execute(f"DROP TABLE IF EXISTS {t}")
 
 
+def table_columns(db, t):
+    """The columns of table t, or None when the database has no such table (a version before it existed)."""
+    try:
+        return [d[0] for d in db.execute(f"SELECT * FROM {t} LIMIT 0").description]
+    except Exception as e:                  # only "no such table" is news here; a lost connection must still raise
+        if (e.args or (None,))[0] == 1146 or "no such table" in str(e):
+            return None
+        raise
+
+
+def after_key(keys, vals):
+    """SQL for the rows after the key vals (keys in order): k1 > ? OR (k1 = ? AND (k2 > ? OR ...))."""
+    if len(keys) == 1:
+        return f"{keys[0]}>?", [vals[0]]
+    rest, params = after_key(keys[1:], vals[1:])
+    return f"({keys[0]}>? OR ({keys[0]}=? AND {rest}))", [vals[0], vals[0], *params]
+
+
 def copy_db(src, dst):
-    """One-off: every row of another smoketrace database (SQLite or MariaDB) into this one; rows already here win."""
+    """One-off: every row of another smoketrace database (SQLite or MariaDB) into this one; rows already here win.
+    Only the columns the destination has are copied (an older or newer source may differ), and a table the source
+    does not have is skipped with a line in the log."""
     for t in TABLES:
+        with db_open(src) as s:
+            have = table_columns(s, t)
+        if have is None:
+            log(f"{t}: not in {src}, skipped")
+            continue
+        with db_open(dst) as d:
+            cols = [c for c in table_columns(d, t) if c in have]
+        keys = {"asn": ["asn"], "site": ["name"], "meta": ["k"], "ptr": ["ip"], "rounds": ["source", "ts"]}.get(
+            t, ["source", "target", "ts"])
+        if not all(k in cols for k in keys):
+            raise SystemExit(f"{t}: {src} has no {', '.join(keys)} to copy by")
         n, after = 0, None
         while True:                   # a primary key's worth at a time: a month of traces does not fit in memory
+            where, params = "", ()
+            if after:                 # a range on the first key, which MariaDB reads as one, then the rows past the key
+                pred, params = after_key(keys, after)
+                where = f"WHERE {keys[0]}>=? AND {pred} "
+                params = (after[0], *params)
             with db_open(src) as s:
-                cols = [d[0] for d in s.execute(f"SELECT * FROM {t} LIMIT 0").description]
-                keys = {"asn": ["asn"], "site": ["name"], "meta": ["k"], "ptr": ["ip"], "rounds": ["source", "ts"]}.get(
-                    t, ["source", "target", "ts"])
-                where = f"WHERE ({', '.join(keys)}) > ({', '.join('?' * len(keys))}) " if after else ""
                 rows = s.execute(f"SELECT {', '.join(cols)} FROM {t} {where}ORDER BY {', '.join(keys)} LIMIT 5000",
-                                 after or ()).fetchall()
+                                 params).fetchall()
             if not rows:
                 break
-            with db_open(dst) as d:
-                d.executemany(f"INSERT OR IGNORE INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                              rows)
+            def write(rows=rows):
+                with db_open(dst, write=True) as d:
+                    d.executemany(f"INSERT OR IGNORE INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                                  rows)
+            with_retry(write)
             n += len(rows)
             after = tuple(rows[-1][cols.index(k)] for k in keys)
         log(f"{t}: {n} rows copied")
+    def unmark():                 # the route backfill ran for the rows already there, not these: it runs once more
+        with db_open(dst, write=True) as d:
+            d.execute("DELETE FROM meta WHERE k='path_backfill_v1'")
+    with_retry(unmark)
 
 
 MARIADB_SCHEMA = (   # the SQLite tables below, with lengths: NAME_RE, ID_RE and ASN_RE bound what goes in a key
@@ -1357,14 +1427,15 @@ MARIADB_SCHEMA = (   # the SQLite tables below, with lengths: NAME_RE, ID_RE and
 
 def init_db(path, source):
     if db_kind(path) == "mariadb":
-        with db_open(path) as db:
+        with db_open(path, write=True) as db:
             for ddl in MARIADB_SCHEMA:    # _bin: names compare as SQLite compares them, case and all
                 db.execute(ddl + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin")
             if not db.execute("SELECT 1 FROM rounds LIMIT 1").fetchone():
                 db.execute("INSERT OR IGNORE INTO rounds SELECT DISTINCT source, ts FROM ping")
         return
-    with db_open(path) as db:
+    with db_open(path) as db:             # the journal mode cannot change inside a transaction
         db.execute("PRAGMA journal_mode=WAL")
+    with db_open(path, write=True) as db:  # the upgrade is one transaction: a crash part-way leaves the old schema
         old = [r[1] for r in db.execute("PRAGMA table_info(ping)")]
         if old and "source" not in old:      # 0.1 schema: one probe, no source column; it becomes this one
             db.execute("ALTER TABLE ping RENAME TO ping_v1")
@@ -1416,10 +1487,13 @@ def note_site(path, name, ip):
     """A site's public address; a new one is looked up again (its network and country) by the AS namer."""
     if not ip:
         return
-    with db_open(path) as db:     # written so SQLite and MariaDB both take it: no ON CONFLICT
-        db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (name,))
-        db.execute("UPDATE site SET ip=?, asn=NULL, prefix=NULL, cc=NULL WHERE name=? AND (ip IS NULL OR ip<>?)",
-                   (ip, name, ip))
+
+    def write():
+        with db_open(path, write=True) as db:     # written so SQLite and MariaDB both take it: no ON CONFLICT
+            db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (name,))
+            db.execute("UPDATE site SET ip=?, asn=NULL, prefix=NULL, cc=NULL WHERE name=? AND (ip IS NULL OR ip<>?)",
+                       (ip, name, ip))
+    with_retry(write)
 
 
 SITE_FIELDS = {"place": 60, "country": 2, "provider": 60, "note": 200}
@@ -1442,9 +1516,11 @@ def edit_site(path, sources, d):
         vals["country"] = vals["country"].upper()
         if not re.fullmatch(r"[A-Z]{2}", vals["country"]):
             raise ValueError("country: two letters, like PT")
-    with db_open(path) as db:
-        db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (d["name"],))
-        db.execute("UPDATE site SET place=?, country=?, provider=?, note=? WHERE name=?", (*vals.values(), d["name"]))
+    def write():
+        with db_open(path, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO site (name) VALUES (?)", (d["name"],))
+            db.execute("UPDATE site SET place=?, country=?, provider=?, note=? WHERE name=?", (*vals.values(), d["name"]))
+    with_retry(write)
 
 
 def site_info(db, sources):
@@ -1471,45 +1547,100 @@ def round_rows(source, ts, pings, traces):
     return rp, rt
 
 
-PRUNED = {"day": None}
-
-
 def store(path, rp, rt, now):
-    cut = now - RETENTION_DAYS * 86400
+    """One round's rows, in one write. Old rows are not deleted here: prune does that, in the background."""
     hops = [h for row in rt for h in json.loads(row[3])]
     asns = sorted({h["asn"] for h in hops if h.get("asn")})
     ips = sorted({h["ip"] for h in hops if h.get("ip")})
-    pairs = sorted((s, t, cut) for s, t in {r[:2] for r in rp} | {r[:2] for r in rt})
-    prune = PRUNED["day"] != now // 86400      # targets no longer in the config: once a day, the slow way
-    for attempt in range(5):
+
+    def write():
+        with db_open(path, write=True) as db:
+            db.executemany("INSERT OR REPLACE INTO ping VALUES (?,?,?,?,?,?,?)", rp)
+            db.executemany("INSERT OR REPLACE INTO trace (source, target, ts, hops) VALUES (?,?,?,?)",
+                           [r[:4] for r in rt])
+            db.executemany("INSERT OR REPLACE INTO path VALUES (?,?,?,?)", [(*r[:3], r[4]) for r in rt])
+            # every value a placeholder: PyMySQL then sends these as one batch, not a round trip per row
+            db.executemany("INSERT OR IGNORE INTO asn (asn, ts) VALUES (?, ?)", [(a, 0) for a in asns])
+            db.executemany("INSERT OR IGNORE INTO ptr (ip, ts) VALUES (?, ?)", [(ip, 0) for ip in ips])
+            db.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", sorted({(r[0], r[2]) for r in rp}))
+    with_retry(write)           # deadlocks, lock timeouts and busy files: the rows are idempotent, so try again
+
+
+STOP = threading.Event()        # set on SIGTERM or SIGINT: the loops end, and the process exits (see serve_until_stopped)
+
+
+def stored_pairs(db, table):
+    """(source, target) of every row of a table, found by seeks on its primary key: no scan of the whole table."""
+    out, s = [], ""
+    while r := db.execute(f"SELECT source FROM {table} WHERE source>? ORDER BY source LIMIT 1", (s,)).fetchone():
+        s, t = r[0], ""
+        while r := db.execute(f"SELECT target FROM {table} WHERE source=? AND target>? ORDER BY target LIMIT 1",
+                              (s, t)).fetchone():
+            t = r[0]
+            out.append((s, t))
+    return out
+
+
+def drop_window(path, table, where, key, cut):
+    """Delete the oldest window of one table's rows older than cut (500 rounds at most). False when none is left."""
+    with db_open(path, write=True) as db:
+        lo = db.execute(f"SELECT MIN(ts) FROM {table} WHERE {where} AND ts<?", (*key, cut)).fetchone()[0]
+        if lo is None:
+            return False
+        db.execute(f"DELETE FROM {table} WHERE {where} AND ts<?", (*key, min(cut, lo + 500 * STEP)))
+    return True
+
+
+def prune(path, now):
+    """Rows older than RETENTION_DAYS, one window of time at a time, each window its own short write: a round that
+    is waiting gets in between. Per (source, target), so no statement reads a whole table; then the hop names
+    that no stored route uses any more (prune_names)."""
+    cut = now - RETENTION_DAYS * 86400
+    for table in ("ping", "trace", "path"):      # trace before path: fill_paths would bring the old routes back
+        with db_open(path) as db:
+            pairs = stored_pairs(db, table)
+        for s, t in pairs:
+            while with_retry(lambda: drop_window(path, table, "source=? AND target=?", (s, t), cut)):
+                time.sleep(.01)
+    with db_open(path) as db:
+        sources = [r[0] for r in db.execute("SELECT DISTINCT source FROM rounds")]
+    for s in sources:
+        while with_retry(lambda: drop_window(path, "rounds", "source=?", (s,), cut)):
+            time.sleep(.01)
+    prune_names(path)
+
+
+def prune_names(path):
+    """Hop names (ptr) that no stored route passes through, deleted 500 at a time. Only when there are more than
+    10,000 of them: the check reads every route, which is not worth doing for a few hundred names.
+    ponytail: reads every stored route at once for the set of live hops; per-site sets if this ever gets slow."""
+    with db_open(path) as db:
+        if db.execute("SELECT COUNT(*) FROM ptr").fetchone()[0] <= 10000:
+            return
+        live = set()
+        for s, t in stored_pairs(db, "path"):
+            for (p,) in db.execute("SELECT DISTINCT path FROM path WHERE source=? AND target=?", (s, t)).fetchall():
+                live.update(p.split(","))
+        gone = [ip for (ip,) in db.execute("SELECT ip FROM ptr WHERE ts>0") if ip not in live]
+    for i in range(0, len(gone), 500):
+        chunk = gone[i:i + 500]
+
+        def write():
+            with db_open(path, write=True) as db:
+                db.executemany("DELETE FROM ptr WHERE ip=?", [(ip,) for ip in chunk])
+        with_retry(write)      # a hop that answers again is stored again, and named again
+
+
+def prune_daily(path):
+    """The old rows go on a daily cycle in the background, the first time a minute after start: a round never
+    waits for them. Ends with STOP."""
+    STOP.wait(60)
+    while not STOP.is_set():
         try:
-            with db_open(path) as db:
-                db.executemany("INSERT OR REPLACE INTO ping VALUES (?,?,?,?,?,?,?)", rp)
-                db.executemany("INSERT OR REPLACE INTO trace (source, target, ts, hops) VALUES (?,?,?,?)",
-                               [r[:4] for r in rt])
-                db.executemany("INSERT OR REPLACE INTO path VALUES (?,?,?,?)", [(*r[:3], r[4]) for r in rt])
-                db.executemany("INSERT OR IGNORE INTO asn VALUES (?, NULL, 0)", [(a,) for a in asns])
-                db.executemany("INSERT OR IGNORE INTO ptr VALUES (?, NULL, 0)", [(ip,) for ip in ips])
-                db.executemany("INSERT OR IGNORE INTO rounds VALUES (?, ?)", sorted({(r[0], r[2]) for r in rp}))
-                # old rows go along the primary key, target by target: a delete on ts alone reads the whole table
-                db.executemany("DELETE FROM ping WHERE source=? AND target=? AND ts<?", pairs)
-                db.executemany("DELETE FROM trace WHERE source=? AND target=? AND ts<?", pairs)
-                db.executemany("DELETE FROM path WHERE source=? AND target=? AND ts<?", pairs)
-                db.executemany("DELETE FROM rounds WHERE source=? AND ts<?", sorted({(r[0], cut) for r in rp}))
-            break
-        except Exception as e:
-            # MariaDB: two sites' rounds stored at once can deadlock (1213) or wait too long (1205); try again
-            if getattr(e, "args", (None,))[0] not in (1205, 1213) or attempt == 4:
-                raise
-            time.sleep(random.uniform(0.05, 0.5) * (attempt + 1))
-    if prune:           # a table at a time, apart from the round: a scan of the whole table holds up no one's round
-        try:
-            for t in ("ping", "trace", "path", "rounds"):
-                with db_open(path) as db:
-                    db.execute(f"DELETE FROM {t} WHERE ts<?", (cut,))
-            PRUNED["day"] = now // 86400
-        except Exception as e:      # the round is stored; the next one tries again
+            prune(path, int(time.time()))
+        except Exception as e:      # the next day tries again
             log(f"pruning old rows: {e}")
+        STOP.wait(86400)
 
 
 def every_round(fn):
@@ -3055,6 +3186,7 @@ def main():
             after = lambda ts, name=name: (warm_boards(), ALERTS.check(db, name))
             threading.Thread(target=collector, args=(db, name, lambda: targets, ping_fn, trace_fn),
                              kwargs={"after": after}, daemon=True).start()
+        threading.Thread(target=prune_daily, args=(db,), daemon=True).start()
     else:
         db = a.db or HERE / "smoketrace.db"
         init_db(db, a.name)
@@ -3070,6 +3202,7 @@ def main():
             threading.Thread(target=release_checker, args=(db,), daemon=True).start()
         threading.Thread(target=fill_paths, args=(db, [(s, t["id"]) for s in Handler.sources for t in Handler.targets]),
                          daemon=True).start()
+        threading.Thread(target=prune_daily, args=(db,), daemon=True).start()
         Handler.db = db
     refresh_board(ALL if len(Handler.sources) > 1 else Handler.sources[0], 86400)     # what the page opens on
 

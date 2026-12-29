@@ -557,6 +557,7 @@ def test_upgrade_from_0_5_indexes_routes_and_rounds():
             assert st.last_rounds(c) == {"local": 600}
             assert [s["route"] for s in st.route_segments(st.load_paths(c, "local", "t"))[0]] == [0]   # silent hop
         st.store(db, *st.round_rows("local", 600 + 31 * 86400, {"t": [10.0]}, {}), 600 + 31 * 86400)
+        st.prune(db, 600 + 31 * 86400)                # the background prune does this, here run by hand
         with st.db_open(db) as c:                    # a month later: the old rows are gone, target by target
             assert c.execute("SELECT COUNT(*) FROM trace").fetchone()[0] == 0
             assert c.execute("SELECT COUNT(*) FROM path").fetchone()[0] == 0
@@ -1405,7 +1406,6 @@ def test_copy_between_databases():
         st.store(a, *st.round_rows("local", 600, {"t": [12.0]}, {}), 600)
         st.note_site(a, "local", "192.0.2.1")
         st.store(b, *st.round_rows("local", 600, {"t": [99.0]}, {}), 600)      # already there: it stays
-        st.PRUNED["day"] = None
         st.copy_db(a, b)
         st.copy_db(b, c)
         for x in (b, c):
@@ -1486,6 +1486,165 @@ def test_metrics_of_a_stopped_site_have_only_status_and_last_round():
         for frozen in ("median_seconds", "loss_ratio", "jitter_seconds", "route_changes_24h"):
             assert f'smoketrace_{frozen}{{target="old",' not in text, frozen
         assert 'smoketrace_median_seconds{target="new",' in text                   # a live site keeps its figures
+
+
+def test_store_leaves_old_rows_to_prune_and_prune_runs_beside_writers():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "prune.db")
+        st.init_db(db, "local")
+        now = int(time.time()) // st.STEP * st.STEP
+        old = now - 40 * 86400
+        with st.db_open(db) as c:                      # a target no longer configured, 40 days old
+            c.executemany("INSERT INTO ping VALUES (?,?,?,?,?,?,?)",
+                          [("local", "gone", old + k * st.STEP, 10.0, 0.0, 1.0, "[10.0]") for k in range(1200)])
+            c.executemany("INSERT INTO rounds VALUES (?, ?)", [("local", old + k * st.STEP) for k in range(1200)])
+        st.store(db, *st.round_rows("local", now, {"t": [10.0]}, {}), now)
+        with st.db_open(db) as c:
+            assert c.execute("SELECT COUNT(*) FROM ping WHERE target='gone'").fetchone()[0] == 1200   # not in store()
+        errors = []
+
+        def writer():                                  # the rounds keep coming while the prune runs
+            try:
+                for k in range(40):
+                    st.store(db, *st.round_rows("local", now - k * st.STEP, {"t": [11.0]}, {}), now)
+            except Exception as e:
+                errors.append(repr(e))
+        w = threading.Thread(target=writer)
+        w.start()
+        st.prune(db, now)
+        w.join()
+        assert not errors, errors
+        cut = now - st.RETENTION_DAYS * 86400
+        with st.db_open(db) as c:
+            assert c.execute("SELECT COUNT(*) FROM ping WHERE ts<?", (cut,)).fetchone()[0] == 0
+            assert c.execute("SELECT COUNT(*) FROM rounds WHERE ts<?", (cut,)).fetchone()[0] == 0
+            assert c.execute("SELECT COUNT(*) FROM ping WHERE target='t'").fetchone()[0] == 40     # 40 rounds, one each
+
+
+def test_unused_hop_names_go_when_there_are_many():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "ptr.db")
+        st.init_db(db, "local")
+        ips = [f"10.20.{i // 250}.{i % 250 + 1}" for i in range(10500)]
+        with st.db_open(db) as c:
+            c.executemany("INSERT INTO ptr VALUES (?, ?, ?)", [(ip, "name", 5) for ip in ips])
+            c.executemany("INSERT INTO ptr VALUES (?, ?, ?)", [("10.30.0.1", "", 0)])     # not looked up yet: kept
+            c.execute("INSERT INTO path VALUES ('local', 't', 600, ?)", (f"{ips[0]},,{ips[1]}",))
+        st.prune_names(db)
+        with st.db_open(db) as c:
+            left = {r[0] for r in c.execute("SELECT ip FROM ptr")}
+            assert ips[0] in left and ips[1] in left and "10.30.0.1" in left
+            assert len(left) == 2 + 1 and ips[2] not in left      # all but the 2 in a route, and the unlooked-up one
+
+
+def test_transient_errors_are_retried_and_others_are_not():
+    st_err = st.sqlite3.OperationalError
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d, "busy.db")
+        st.init_db(path, "local")
+        holder = st.sqlite3.connect(path, timeout=0)
+        holder.execute("BEGIN IMMEDIATE")                 # a real busy error, with its SQLite code
+        try:
+            holder2 = st.sqlite3.connect(path, timeout=0)
+            try:
+                holder2.execute("BEGIN IMMEDIATE")
+                raise AssertionError("the lock was free")
+            except st_err as e:
+                assert st.transient(e)
+            finally:
+                holder2.close()
+        finally:
+            holder.rollback()
+            holder.close()
+    assert st.transient(Exception(1213, "deadlock"))
+    assert not st.transient(Exception(1064, "syntax error"))
+    tries = []
+
+    def flaky():
+        tries.append(1)
+        if len(tries) < 3:
+            raise Exception(1205, "lock wait timeout")
+        return "done"
+    assert st.with_retry(flaky) == "done" and len(tries) == 3
+    once = []
+
+    def broken():
+        once.append(1)
+        raise Exception(1064, "syntax error")
+    try:
+        st.with_retry(broken)
+        raise AssertionError("not retried, not raised")
+    except Exception as e:
+        assert e.args[0] == 1064 and len(once) == 1
+
+
+def test_a_writer_takes_the_write_lock_before_it_reads():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d, "lock.db")
+        st.init_db(path, "local")
+        with st.db_open(path, write=True):
+            other = st.sqlite3.connect(path, timeout=0)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                raise AssertionError("a second writer got in while the first was at its reads")
+            except st.sqlite3.OperationalError:
+                pass
+            finally:
+                other.close()
+
+
+def test_copy_from_an_older_database_with_an_extra_column():
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = Path(d, "old.db"), Path(d, "new.db")
+        with st.db_open(src) as c:                      # no path, rounds, site, asn, ptr or meta; an extra column
+            c.execute("CREATE TABLE ping (source TEXT, target TEXT, ts INTEGER, median REAL, loss REAL, jitter REAL,"
+                      " rtts TEXT, note TEXT, PRIMARY KEY (source, target, ts)) WITHOUT ROWID")
+            c.execute("CREATE TABLE trace (source TEXT, target TEXT, ts INTEGER, hops TEXT,"
+                      " PRIMARY KEY (source, target, ts)) WITHOUT ROWID")
+            c.executemany("INSERT INTO ping VALUES ('local', 't', ?, 10.0, 0.0, 1.0, '[10.0]', 'x')",
+                          [(k * st.STEP,) for k in range(5200)])          # more than one copy page
+        st.init_db(dst, "local")
+        st.copy_db(src, dst)
+        with st.db_open(dst) as c:
+            assert c.execute("SELECT COUNT(*) FROM ping").fetchone()[0] == 5200
+            assert c.execute("SELECT MAX(ts) FROM ping").fetchone()[0] == 5199 * st.STEP
+
+
+def test_store_writes_only_placeholder_values():
+    """PyMySQL sends an executemany as one batch only when every value is a placeholder: no NULL or 0 literal."""
+    import re
+    from contextlib import contextmanager
+    seen, real = [], st.db_open
+
+    class Recording:
+        def __init__(self, db):
+            self.db = db
+
+        def execute(self, sql, params=()):
+            seen.append(sql)
+            return self.db.execute(sql, params)
+
+        def executemany(self, sql, rows):
+            seen.append(sql)
+            return self.db.executemany(sql, rows)
+
+    @contextmanager
+    def recording(path, *a, **k):
+        with real(path) as db:
+            yield Recording(db)
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "sql.db")
+        st.init_db(db, "local")
+        hops = [hop(1, "10.0.0.1", asn="AS64500"), hop(2, "10.0.0.2")]
+        st.db_open = recording
+        try:
+            st.store(db, *st.round_rows("local", 600, {"t": [10.0]}, {"t": hops}), 600)
+        finally:
+            st.db_open = real
+    values = [s.split(" VALUES ", 1)[1] for s in seen if " VALUES " in s]
+    assert len(values) >= 6
+    for v in values:
+        assert re.fullmatch(r"\((\?,?\s*)+\)", v.strip()), v
 
 
 def test_a_board_made_under_an_old_config_is_not_kept():
