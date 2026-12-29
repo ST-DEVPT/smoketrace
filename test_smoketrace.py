@@ -805,6 +805,62 @@ def test_outbound_reads_are_bounded():
         assert "too large" in str(e)
 
 
+def test_sessions_are_signed_out_and_survive_a_restart():
+    """Sign-out is a POST that revokes the session for every copy of its cookie; a restart keeps both the key and
+    the revocations; an old-format cookie and a 5000-digit expiry are refused with 401, not an error."""
+    import hashlib
+    import hmac
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved = st.PASSWORD, st.SESSION_SALT
+        st.PASSWORD = "correct horse"
+        try:
+            st.load_sessions(db)
+
+            def out(path, cookie=None):              # the redirects are answered, not followed
+                req = urllib.request.Request(url + path, data=b"" if path == "/logout" else None,
+                                             method="POST" if path == "/logout" else "GET",
+                                             headers={"Cookie": cookie} if cookie else {})
+                return expect_http(303, lambda: st.OPENER.open(req, timeout=5))
+
+            cookie = "smoketrace=" + st.session_value(int(time.time()) + 3600)
+            assert call(url + "/api/overview", cookie=cookie)["auth"] is True
+            exp = int(time.time()) + 3600
+            old = f"smoketrace={exp}." + hmac.new(b"correct horse", str(exp).encode(), hashlib.sha256).hexdigest()
+            expect_http(401, lambda: call(url + "/api/overview", cookie=old))        # the format before this version
+            expect_http(401, lambda: call(url + "/api/overview", cookie="smoketrace=" + "9" * 5000 + "." + "0" * 96))
+
+            e = out("/logout")                                                       # no cookie: still a redirect
+            assert e.headers["Location"] == "/login" and "Max-Age=0" in e.headers["Set-Cookie"]
+            e = out("/logout", cookie)
+            assert e.headers["Location"] == "/login"
+            expect_http(401, lambda: call(url + "/api/overview", cookie=cookie))     # signed out: refused
+            e = out("/logout", "smoketrace=" + "1" * 10 + ".0" * 16 + "." + "a" * 64)
+            assert len(st.REVOKED) == 1                                              # a forged cookie revokes nothing
+
+            held = "smoketrace=" + st.session_value(int(time.time()) + 3600)
+            e = expect_http(303, lambda: st.OPENER.open(urllib.request.Request(url + "/logout", headers={"Cookie": held}),
+                                                        timeout=5))
+            assert e.headers["Location"] == "/" and "Set-Cookie" not in e.headers   # GET clears nothing
+            assert call(url + "/api/overview", cookie=held)["auth"] is True
+
+            key = st.SESSION_SALT
+            st.REVOKED.clear()
+            st.SESSION_SALT = os.urandom(32)                                         # a restart
+            st.load_sessions(db)
+            assert st.SESSION_SALT == key and len(st.REVOKED) == 1
+            expect_http(401, lambda: call(url + "/api/overview", cookie=cookie))
+            assert call(url + "/api/overview", cookie=held)["auth"] is True
+
+            st.PASSWORD = "another password"                                         # a new password ends them all
+            expect_http(401, lambda: call(url + "/api/overview", cookie=held))
+        finally:
+            st.PASSWORD, st.SESSION_SALT = saved
+            st.REVOKED.clear()
+            srv.shutdown()
+            srv.server_close()
+
+
 def test_csp_allows_only_the_inline_scripts_sent():
     """Each inline script of the page actually sent is hashed in script-src: no 'unsafe-inline' for scripts."""
     import base64

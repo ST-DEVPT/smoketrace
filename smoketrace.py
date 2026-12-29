@@ -2312,21 +2312,69 @@ FONTS = {"/fonts/archivo.woff2": "archivo.woff2", "/fonts/plex-mono-400.woff2": 
 
 LOGIN_FAIL = {"at": 0.0}    # when a wrong password last came in: guesses go one a second, whoever sends them
 LOGIN_LOCK = threading.Lock()
+SESSION_SALT = os.urandom(32)   # main() replaces it with the key kept in the database (load_sessions)
+REVOKED = {}                    # jti -> expiry, for sessions signed out: they are refused until they would expire
+SESSION_RE = re.compile(r"([0-9]{1,12})\.([0-9a-f]{32})\.[0-9a-f]{64}")
 
-def session_value(expiry):
-    sig = hmac.new(PASSWORD.encode(), str(expiry).encode(), hashlib.sha256).hexdigest()
-    return f"{expiry}.{sig}"
+
+@functools.lru_cache(maxsize=4)
+def session_key(password, salt):
+    """The signing key: scrypt of PASSWORD with the random key from the database, so a copied cookie cannot be
+    checked for the password offline. Without scrypt in this Python, an HMAC of the same inputs."""
+    if hasattr(hashlib, "scrypt"):
+        return hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    return hmac.new(salt, password.encode(), hashlib.sha256).digest()
+
+
+def session_value(expiry, jti=None):
+    head = f"{expiry}.{jti or os.urandom(16).hex()}"
+    return head + "." + hmac.new(session_key(PASSWORD, SESSION_SALT), head.encode(), hashlib.sha256).hexdigest()
+
+
+def session_claims(cookie_header):
+    """(expiry, jti) of a session cookie whose signature checks out, else None."""
+    if not PASSWORD:
+        return None
+    try:
+        morsel = SimpleCookie(cookie_header or "").get("smoketrace")
+    except Exception:       # http.cookies.CookieError on a malformed header
+        return None
+    m = morsel and SESSION_RE.fullmatch(morsel.value)
+    if m and hmac.compare_digest(session_value(int(m[1]), m[2]), morsel.value):
+        return int(m[1]), m[2]
+    return None
 
 
 def signed_in(cookie_header):
     if not PASSWORD:
         return True
-    try:
-        morsel = SimpleCookie(cookie_header or "").get("smoketrace")
-    except Exception:       # http.cookies.CookieError on a malformed header
-        return False
-    expiry = morsel.value.partition(".")[0] if morsel else ""
-    return expiry.isdigit() and int(expiry) > time.time() and hmac.compare_digest(session_value(int(expiry)), morsel.value)
+    claims = session_claims(cookie_header)
+    return bool(claims and claims[0] > time.time() and claims[1] not in REVOKED)
+
+
+def load_sessions(path):
+    """The session key (made once, kept in the database) and the sessions signed out until they expire."""
+    global SESSION_SALT
+    with db_open(path) as db:
+        db.execute("INSERT OR IGNORE INTO meta VALUES ('session_key', ?)", (os.urandom(32).hex(),))
+        SESSION_SALT = bytes.fromhex(db.execute("SELECT v FROM meta WHERE k='session_key'").fetchone()[0])
+        REVOKED.clear()
+        now = time.time()
+        for k, v in db.execute("SELECT k, v FROM meta WHERE k LIKE 'out:%'").fetchall():
+            if int(v) > now:
+                REVOKED[k[4:]] = int(v)
+            else:
+                db.execute("DELETE FROM meta WHERE k=?", (k,))
+
+
+def sign_out(path, cookie_header):
+    """Revoke the session of a cookie whose signature checks out (only then: nobody can fill the table)."""
+    claims = session_claims(cookie_header)
+    if claims:
+        expiry, jti = claims
+        REVOKED[jti] = expiry
+        with db_open(path) as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"out:{jti}", str(expiry)))
 
 
 LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -2402,8 +2450,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, (HERE / "fonts" / FONTS[u.path]).read_bytes(), "font/woff2", cache=True)
             if u.path == "/login":
                 return self.send(200, LOGIN_PAGE.replace("%ERROR%", "").encode(), "text/html; charset=utf-8")
-            if u.path == "/logout":
-                return self.redirect("/login", "smoketrace=; Max-Age=0; Path=/")
+            if u.path == "/logout":         # a link does not sign out (a crawler or a preview would): POST does
+                return self.redirect("/")
             if u.path == "/metrics":
                 return self.metrics(now)
             if u.path == "/api/agent/targets":
@@ -2470,6 +2518,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def post(self):
         path = urlparse(self.path).path
+        if path == "/logout":
+            sign_out(self.db, self.headers.get("Cookie"))
+            return self.redirect("/login", "smoketrace=; Max-Age=0; Path=/")
         try:
             size = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -3042,6 +3093,7 @@ def main():
         threading.Thread(target=fill_paths, args=(db, [(s, t["id"]) for s in Handler.sources for t in Handler.targets]),
                          daemon=True).start()
         Handler.db = db
+    load_sessions(Handler.db)
     refresh_board(ALL if len(Handler.sources) > 1 else Handler.sources[0], 86400)     # what the page opens on
 
     extras = [x for x, on in (("sign-in", PASSWORD), ("alerts", ALERTS.enabled()), ("metrics token", METRICS_TOKEN),
