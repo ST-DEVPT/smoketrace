@@ -72,7 +72,7 @@ SESSION_DAYS = 30
 PROBES = ("icmp", "tcp", "dns")
 STATUS_CODE = {"ok": 0, "warn": 1, "crit": 2, "down": 3, "stale": 4}
 HOST_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*")   # no leading "-": a host must never parse as a probe option
-NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")   # site names: as written, case kept
+NAME_RE = re.compile(r"(?!all$)[A-Za-z0-9][A-Za-z0-9_-]{0,31}")   # site names: as written, case kept; `all` is the board of every site
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,199}")
 LOOKUP_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}")
 IP_RE = re.compile(r"[0-9A-Fa-f.:]{2,45}")
@@ -295,6 +295,7 @@ INHERITED = ("probe", "slaves", "nomasterpoll", "port", "lookup", "loss_warn", "
 
 
 SECTION_FILES = ("General", "Database", "Probes", "Slaves", "Targets")   # split layouts (Debian, linuxserver)
+SMOKEPING_ROOTS = ("/etc/smokeping", "/config", "/usr/local/etc/smokeping", "/opt/smokeping")   # where includes may live
 
 
 def locate(path, base):
@@ -328,25 +329,47 @@ def smokeping_main(path):
     return None, [path / f for f in found]
 
 
-def read_smokeping(path, files, depth=0, base=None):
-    """The config's lines with every @include expanded; `files` collects each file read (for reloads)."""
+def read_file(path, base, depth):
+    """Text of a SmokePing file. An include or the secrets file must be a regular file of up to 4 MB under the
+    config's folder or a SMOKEPING_ROOTS folder: a path written in the config cannot make us read /dev/zero or
+    /etc/passwd. The main config itself (depth 0) is read wherever it is."""
+    if depth and path.exists():
+        real = path.resolve()
+        roots = [base.resolve(), *(Path(r).resolve() for r in SMOKEPING_ROOTS)]
+        if not (real.is_file() and real.stat().st_size <= 4 << 20 and any(real.is_relative_to(r) for r in roots)):
+            raise OSError("not a regular file of up to 4 MB under the config's folder or a SmokePing folder")
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def read_smokeping(path, files, depth=0, base=None, chain=()):
+    """The config's lines with every @include expanded; `files` collects each file read (for reloads). Like SmokePing,
+    a comment is cut at #, a line ending in \\ continues on the next, and an include is relative to the file that
+    names it (the config's own folder is the fallback)."""
     if depth > 10:
         raise SystemExit(f"{path}: @include nested too deep")
     path = Path(path)
     base = base or path.parent
+    if path in chain:
+        log(f"@include {path} skipped: it includes itself")
+        return []
     files.append(path)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = read_file(path, base, depth)
     except OSError as e:
         if depth == 0:
             raise SystemExit(f"cannot read {path}: {e}")
         log(f"@include {path} skipped: {e.strerror or e}")      # one missing include must not stop the rest
         return []
-    lines = []
-    for line in text.splitlines():
-        s = line.strip()
+    lines, it = [], iter(text.splitlines())
+    for line in it:
+        s = re.sub(r"\s*#.*", "", line).strip()
+        while s.endswith("\\"):
+            s = s[:-1] + " " + re.sub(r"\s*#.*", "", next(it, "")).strip()
         if s.startswith("@include"):
-            lines += read_smokeping(locate(s[len("@include"):].strip(), base), files, depth + 1, base)
+            inc = s[len("@include"):].strip().strip("\"'")
+            near = path.parent / inc
+            target = near if not inc.startswith(("/", "\\")) and near.exists() else locate(inc, base)
+            lines += read_smokeping(target, files, depth + 1, base, chain + (path,))
         else:
             lines.append(s)
     return lines
@@ -463,14 +486,16 @@ def smokeping_agents(secs, base, files):
     path = locate(root.get("secrets", "smokeping_secrets"), base)
     files.append(path)
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_file(path, base, 1).splitlines()
     except OSError as e:
         log(f"cannot read the slaves' secrets ({e}): set AGENTS instead")
         return {}
     secrets = dict(line.strip().split(":", 1) for line in lines if ":" in line and not line.lstrip().startswith("#"))
     agents = {}
     for n, attrs in slaves:
-        if not NAME_RE.fullmatch(n):
+        if attrs.get("url") and not attrs["url"].startswith(("http://", "https://")):   # a url that cannot be fetched
+            log(f"slave {n!r} ignored: its url must start with http:// or https://")
+        elif not NAME_RE.fullmatch(n):
             log(f"slave {n!r} ignored: agent names are letters, digits, _ and -")
         elif not secrets.get(n, "").strip():
             log(f"slave {n!r} ignored: no secret for it in {path}")
@@ -520,9 +545,14 @@ def load_config(a):
     if edited.exists():
         (targets, known), source = load_json_targets(edited), "page"
         files.append(edited)
+    sp = set(agents)                                   # SmokePing's own slaves: its config already says who probes what
     agents.update(parse_agents(a.agents, a.name))      # AGENTS adds to (or overrides) SmokePing's slaves
     agents.pop(a.name, None)
-    new = add_new_agents(targets, agents, set(known) if known is not None else None)
+    if known is not None:
+        known = set(known)
+    elif source == "smokeping":                        # a slave no target names probes nothing, as in SmokePing
+        known = sp | {n for t in targets for n in t["slaves"] or ()}
+    new = add_new_agents(targets, agents, known)
     if new:
         log(f"new agent{'s' if len(new) > 1 else ''} {', '.join(new)}: probing all {len(targets)} targets")
     if source == "page" and (new or known is None):    # remember them, so unticking one later sticks

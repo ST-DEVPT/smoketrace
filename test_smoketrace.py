@@ -193,6 +193,73 @@ def test_a_reload_waits_for_a_page_edit():
         assert [t["id"] for t in st.Handler.targets] == ["lan-router", "lan-nas"]
 
 
+def smokeping_from(d, files):
+    """The targets, agents and lines of a SmokePing config written as {relative path: text or bytes} under d."""
+    for name, text in files.items():
+        p = Path(d, name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+    fs = []
+    lines, base = st.read_smokeping_config(Path(d, "config"), fs)
+    secs = st.parse_smokeping(lines)
+    return st.smokeping_targets(secs), st.smokeping_agents(secs, base, fs)
+
+
+def test_smokeping_comments_continuations_and_includes():
+    with tempfile.TemporaryDirectory() as d:
+        t, _ = smokeping_from(d, {
+            "config": "*** Targets ***\nprobe = FPing\n@include \"sub/part.conf\"\n",
+            "sub/part.conf": "+ A # a note\nhost = 1.1.1.1 # the router\n"
+                             "+ Long\n++ Deep\nhost = \\\n2.2.2.2\n"          # a line ending in \\ continues
+                             "@include more.conf\n",          # relative to sub/, not to the config's folder
+            "sub/more.conf": "+ B\nhost = 3.3.3.3\n"})
+        assert [(x["id"], x["host"]) for x in t] == [("a", "1.1.1.1"), ("long-deep", "2.2.2.2"), ("b", "3.3.3.3")], t
+
+
+def test_smokeping_includes_are_confined_and_can_not_loop():
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+        secret = Path(outside, "secret.conf")
+        secret.write_text("+ Leak\nhost = 9.9.9.9\n", encoding="utf-8")       # not under the config, not a SmokePing folder
+        big = Path(d, "big.conf")
+        big.write_bytes(b"# " + b"x" * (5 << 20))
+        t, _ = smokeping_from(d, {
+            "config": f"*** Targets ***\nprobe = FPing\n@include {secret}\n@include big.conf\n+ Ok\nhost = 1.1.1.1\n"
+                      "@include loop.conf\n",
+            "loop.conf": "@include loop.conf\n+ Loop\nhost = 4.4.4.4\n"})
+        assert [x["id"] for x in t] == ["ok", "loop"], t                     # the leak and the big file are skipped
+        assert st.read_file(Path(d, "config"), Path(d), 0)                   # the main config is read wherever it is
+
+
+def test_smokeping_slave_urls_and_secrets_in_any_encoding():
+    with tempfile.TemporaryDirectory() as d:
+        _, agents = smokeping_from(d, {
+            "config": "*** Targets ***\nprobe = FPing\n+ A\nhost = 1.1.1.1\n*** Slaves ***\nsecrets = secrets\n"
+                      "+ porto\n+ office\nurl = office/api\n+ lisboa\nurl = https://lisboa.lan:8100\n",
+            "secrets": b"# caf\xe9 is not UTF-8\nporto:0123456789abcdef\noffice:fedcba9876543210\nlisboa:aaaaaaaaaaaaaaaa\n"})
+        assert set(agents) == {"porto", "lisboa"}, agents                  # office's url is not http(s): skipped
+        assert agents["lisboa"]["url"] == "https://lisboa.lan:8100" and agents["porto"]["url"] is None
+
+
+def test_a_smokeping_slave_no_target_names_probes_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "config").write_text("*** Targets ***\nprobe = FPing\n+ A\nhost = 1.1.1.1\n*** Slaves ***\n"
+                                     "secrets = secrets\n+ porto\n", encoding="utf-8")
+        Path(d, "secrets").write_text("porto:0123456789abcdef\n", encoding="utf-8")
+        a = args(smokeping=Path(d, "config"))
+        cfg = st.load_config(a)
+        assert cfg["agents"].keys() == {"porto"} and cfg["targets"][0]["slaves"] == [], cfg["targets"]
+
+
+def test_the_site_name_all_is_refused():
+    for spec in ("all=0123456789abcdef", "all=0123456789abcdef@http://x:8100"):
+        try:
+            st.parse_agents(spec, "local")
+        except SystemExit:
+            continue
+        raise AssertionError(f"{spec} accepted")
+    assert st.NAME_RE.fullmatch("all_lisboa") and not st.NAME_RE.fullmatch("all")
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)
