@@ -538,6 +538,62 @@ def add_new_agents(targets, agents, known):
     return new if listed else []
 
 
+def default_gateway(route, own=""):
+    """The gateway of the default route in the text of /proc/net/route, or None. The lowest metric among the rows
+    with destination 0 and the gateway flag wins. None too when that gateway is public (a cloud VPS: its router is
+    not one this machine should watch) or when it is Docker's bridge: 172.17.0.1, or an address on the same /16 as
+    `own`, this container's address when that is in 172.16.0.0/12 (Docker's default pools)."""
+    best = None
+    for row in route.splitlines()[1:]:
+        f = row.split()
+        try:
+            if len(f) < 7 or f[1] != "00000000" or not int(f[3], 16) & 2:
+                continue
+            gw, metric = ipaddress.IPv4Address(bytes.fromhex(f[2])[::-1]), int(f[6])     # little-endian hex
+        except ValueError:
+            continue
+        if best is None or metric < best[0]:
+            best = (metric, gw)
+    if best is None or not best[1].is_private:
+        return None
+    gw = best[1]
+    if str(gw) == "172.17.0.1":
+        return None
+    try:
+        own_ip = ipaddress.IPv4Address(own)
+    except ValueError:
+        return gw
+    if own_ip in ipaddress.ip_network("172.16.0.0/12") and gw in ipaddress.ip_network(f"{own}/16", strict=False):
+        return None
+    return gw
+
+
+def example_targets(text, route="", own=""):
+    """The example targets file with its router set to this machine's default gateway (default_gateway). With no
+    usable gateway the [LAN] group goes, so the first start does not watch an address that is not ours."""
+    gw = default_gateway(route, own)
+    if gw is None:
+        return re.sub(r"\[LAN\]\nRouter = 192\.168\.1\.1\n\n?", "", text)
+    return text.replace("Router = 192.168.1.1", f"Router = {gw}")
+
+
+def local_address():
+    """This machine's address on its default route. No packet is sent; "" when there is no route."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))     # UDP connect only picks the interface
+            return s.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def proc_route():
+    try:
+        return Path("/proc/net/route").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def load_config(a):
     """-> {targets, agents, step, pings, files}, from SmokePing's config or targets.ini, plus AGENTS."""
     files, step, pings, agents = [], DEFAULT_STEP, DEFAULT_PINGS, {}
@@ -557,7 +613,8 @@ def load_config(a):
             raise SystemExit("*** Database ***: step must be 60-3600 s and pings 1-100")
     elif not edited.exists():
         if not a.targets.exists() and (HERE / "targets.ini").exists():
-            shutil.copy(HERE / "targets.ini", a.targets)
+            a.targets.write_text(example_targets((HERE / "targets.ini").read_text(encoding="utf-8"), proc_route(),
+                                                 local_address()), encoding="utf-8")
             log(f"wrote an example targets file to {a.targets}: put your targets in it")
         targets = load_targets(a.targets)
         files.append(a.targets)
@@ -830,10 +887,10 @@ class Lossy:
 ROUNDS = itertools.count(int(time.time()) // STEP)     # ponytail: one count per process; the server and an agent run one collector each
 
 
-def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None):
+def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None, on_pings=None):
     """Latency and traceroutes go out together, so both describe the same minutes; with many targets only
-    some are traced each round (trace_plan). -> ({target id: rtts} or None when the latency probe itself
-    failed, {target id: hops})"""
+    some are traced each round (trace_plan). on_pings(pings) runs as soon as the latency is measured, while the
+    traces are still going. -> ({target id: rtts} or None when the latency probe itself failed, {target id: hops})"""
     traced = trace_plan(targets, ts, lossy, next(ROUNDS) if turn is None else turn)
     with ThreadPoolExecutor(max_workers=trace_workers(len(traced))) as pool:
         futs = {t["id"]: pool.submit(trace_fn, t, ts) for t in traced}
@@ -842,6 +899,8 @@ def probe_round(targets, ts, ping_fn, trace_fn, lossy=(), turn=None):
         except Exception as e:      # collector failure: leave a gap, never fake 100 % loss
             log(f"latency probe failed: {e}")
             pings = None
+        if on_pings and pings is not None:
+            on_pings(pings)
         traces = {}
         for tid, f in futs.items():
             try:
@@ -1921,13 +1980,21 @@ def run_main(work, server=None, path=None):
 
 
 def collector(path, source, targets_fn, ping_fn, trace_fn, before=lambda: None, after=lambda ts: None):
-    lossy = Lossy()
+    lossy, first = Lossy(), [True]
 
     def one(ts):
         before()
-        pings, traces = probe_round(targets_fn(), ts, ping_fn, trace_fn, lossy.fresh)
+
+        def early(pings):          # the pings are on disk before the traces end: a new install's first chart needs no mtr
+            try:
+                store(path, *round_rows(source, ts, pings, {}), ts)
+            except Exception as e:  # the full write below still happens
+                log(f"round {ts}: storing the pings early failed: {e}")
+        # only the first round: later rounds would write their pings twice for nothing
+        pings, traces = probe_round(targets_fn(), ts, ping_fn, trace_fn, lossy.fresh, on_pings=early if first[0] else None)
+        first[0] = False
         lossy.update(pings)
-        store(path, *round_rows(source, ts, pings, traces), ts)
+        store(path, *round_rows(source, ts, pings, traces), ts)     # the same rows again: INSERT OR REPLACE
         after(ts)
     every_round(one)
 
@@ -3349,7 +3416,7 @@ class Handler(BaseHTTPRequestHandler):
         why, info, last = editable_why(), site_info(db, self.sources), last_rounds(db)
         kind = lambda s: "local" if s == self.sources[0] else "pull" if self.agents.get(s, {}).get("url") else "push"
         return {"editable": why is None, "why": why, "asn": ASN_LOOKUP, "now": int(time.time()), "step": STEP,
-                "version": VERSION, "sites": [{"name": s, "kind": kind(s), "url": self.agents.get(s, {}).get("url"),
+                "version": VERSION, "public_url": PUBLIC_URL, "sites": [{"name": s, "kind": kind(s), "url": self.agents.get(s, {}).get("url"),
                            "last_ts": last.get(s), "runs": VERSION if s == self.sources[0] else AGENT_VERSIONS.get(s),
                            "targets": sum(s in probers(t, self.sources) for t in self.targets), **info[s]}
                           for s in self.sources]}

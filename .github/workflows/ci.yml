@@ -275,12 +275,76 @@ jobs:
           for f in docker-compose.yml docker-compose.mariadb.yml docker-compose.agent.yml docker-compose.bridge.yml; do
             docker compose -f "$f" config -q
           done
+          docker compose -f docker-compose.yml config | grep -Eq 'BIND: "?127\.0\.0\.1'
+          BIND=0.0.0.0 docker compose -f docker-compose.yml config | grep -Eq 'BIND: "?0\.0\.0\.0'
           if env -u PASSWORD docker compose -f docker-compose.yml config -q 2>/dev/null; then
             echo "docker-compose.yml starts without PASSWORD"; exit 1
           fi
 
+  install:
+    # install.sh on a clean machine: a server with a generated PASSWORD, a second run that keeps the settings,
+    # an agent refused on the server, an uninstall that keeps the data, then an agent; the unit file verifies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: install.sh is shellcheck-clean and parses as POSIX sh
+        run: |
+          shellcheck -s sh install.sh
+          sh -n install.sh
+          bash --posix -n install.sh
+      - name: A clean server install makes a PASSWORD, answers /livez, and refuses a wrong password
+        run: |
+          sudo env SMOKETRACE_SRC="$PWD" sh install.sh
+          test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
+          PW=$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)
+          test "$(printf %s "$PW" | wc -c)" = 48
+          systemctl is-active --quiet smoketrace
+          curl -sf http://127.0.0.1:8099/livez
+          test "$(curl -s -o /dev/null -w '%{http_code}' --data 'password=not-the-password' http://127.0.0.1:8099/login)" != 303
+          test "$(curl -s -o /dev/null -w '%{http_code}' --data "password=$PW" http://127.0.0.1:8099/login)" = 303
+      - name: Settings written by hand survive a second run, and the PASSWORD stays
+        run: |
+          echo "AGENTS='porto=ci-porto-token-0123456789'" | sudo tee -a /etc/smoketrace.env > /dev/null
+          PW=$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)
+          sudo env SMOKETRACE_SRC="$PWD" sh install.sh
+          sudo grep -qx "AGENTS='porto=ci-porto-token-0123456789'" /etc/smoketrace.env
+          test "$(sudo grep -c '^PASSWORD=' /etc/smoketrace.env)" = 1
+          test "$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)" = "$PW"
+          test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
+          systemctl is-active --quiet smoketrace
+          curl -sf http://127.0.0.1:8099/livez
+      - name: An agent is refused on a server, and the program and the settings are left as they were
+        run: |
+          before=$(sudo sha256sum /opt/smoketrace/smoketrace.py /etc/smoketrace.env | sha256sum)
+          if sudo env TOKEN=ci-agent-token-0123456789 sh install.sh --agent --server http://127.0.0.1:8099; then
+            echo "an agent was installed on a server"; exit 1
+          fi
+          after=$(sudo sha256sum /opt/smoketrace/smoketrace.py /etc/smoketrace.env | sha256sum)
+          test "$before" = "$after"
+      - name: The uninstall keeps the data and the settings
+        run: |
+          sudo sh install.sh --uninstall
+          test ! -e /opt/smoketrace
+          test ! -e /etc/systemd/system/smoketrace.service
+          sudo test -d /var/lib/smoketrace
+          sudo test -f /etc/smoketrace.env
+      - name: An agent installs on a machine of its own, a unit file that differs is kept as .bak, and a run without TOKEN keeps the settings
+        run: |
+          sudo rm -f /etc/smoketrace.env
+          echo "# an older unit" | sudo tee /etc/systemd/system/smoketrace.service > /dev/null
+          sudo env SMOKETRACE_SRC="$PWD" TOKEN=ci-agent-token-0123456789 sh install.sh --agent --server http://127.0.0.1:8099 --name ci
+          sudo test -f /etc/systemd/system/smoketrace.service.bak
+          test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
+          sudo grep -qx "SERVER='http://127.0.0.1:8099'" /etc/smoketrace.env
+          sudo env SMOKETRACE_SRC="$PWD" sh install.sh --agent
+          sudo grep -qx "SERVER='http://127.0.0.1:8099'" /etc/smoketrace.env
+          sudo grep -qx "TOKEN='ci-agent-token-0123456789'" /etc/smoketrace.env
+          systemctl is-active --quiet smoketrace
+          systemd-analyze verify /etc/systemd/system/smoketrace.service
+          sudo systemctl disable --now smoketrace
+
   image:
-    needs: [container]
+    needs: [container, install]
     # images are only published from main (latest) and version tags
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest

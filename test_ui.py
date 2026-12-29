@@ -767,6 +767,71 @@ with sync_playwright() as p:
         pg.wait_for_function("!TG.busy && TG.data.targets.some(x => x.name === 'Twice')")
         pg.wait_for_timeout(300)
         check("a double press of Save sends one request", len(posts) == 1, len(posts))
+    # the Sites page: Add site makes the texts here; the server keeps nothing and shows no existing token
+    def add_site_checks():
+        existing = "x" * 24                                   # porto's token in the AGENTS above, never on the page
+        pg.goto(EDIT_URL + "/#/sites")
+        pg.wait_for_function("SI.data && document.querySelector('[data-act=sadd]')")
+        pg.click("[data-act=sadd]")
+        pg.wait_for_selector("#aform")
+        bad = pg.evaluate("I18N.en.sAddBadName")
+        for name, want in (("all", bad), ("lisboa 2", bad), ("porto", pg.evaluate("I18N.en.sAddTaken('porto')"))):
+            pg.fill("#aform [name=name]", name)
+            pg.click("#aform [type=submit]")
+            got = pg.inner_text("#aformErr")
+            check(f"the name {name!r} is refused", got == want, got)
+        pg.fill("#aform [name=name]", "lisbon-1")
+        pg.click("#aform [type=submit]")
+        pg.wait_for_selector("#aresult pre")
+        tok = pg.evaluate("SI.add.token")
+        check("the token is 48 lowercase hex characters", bool(__import__("re").fullmatch(r"[0-9a-f]{48}", tok or "")), tok)
+        snips = pg.evaluate("[...document.querySelectorAll('#aresult pre')].map(p => p.textContent)")
+        check("five ready texts: AGENTS, docker run, compose, .env, install", len(snips) == 5, len(snips))
+        check("the AGENTS line keeps the current sites as a placeholder, plus the new site",
+              snips[0] == f"AGENTS=<your current sites>,lisbon-1={tok}", snips[0])
+        check("every text that needs the token has it, and the compose file reads it from .env",
+              all(tok in s for s in (snips[0], snips[1], snips[3], snips[4])) and "${TOKEN:?" in snips[2])
+        check("the server's address is in the texts", "SERVER=http://127.0.0.1:" in snips[1] and "SERVER: http://127.0.0.1:" in snips[2]
+              and "--server http://127.0.0.1:" in snips[4], snips[1])
+        check("the page warns that a loopback address is not reachable from agents",
+              pg.evaluate("[...document.querySelectorAll('#aresult .warn-t')].map(x => x.textContent)") == [pg.evaluate("I18N.en.sAddLoop")])
+        plain = pg.evaluate("[['http://nas:8099', 'http://100.101.2.3:8099', 'http://10.0.0.5:8099', 'https://site.example'].map(u => addWarnings(u).length)]")[0]
+        check("a one-word name, a VPN address and a private address are not 'over the internet'", plain == [0, 0, 0, 0], plain)
+        check("plain http to a public name is warned", pg.evaluate("addWarnings('http://mysite.example').length") == 1)
+        page_text = pg.content()
+        check("no existing token is on the page", existing not in page_text)
+        pg.click("[data-act=smode][data-m=pull]")
+        pull = pg.evaluate("[...document.querySelectorAll('#aresult pre')].map(p => p.textContent)")
+        check("the pull switch changes the AGENTS line and the agent's command",
+              pull[0] == f"AGENTS=<your current sites>,lisbon-1={tok}@http://<this-site-address>:8100" and "LISTEN=0.0.0.0:8100" in pull[1], pull[:2])
+        check("the same token stays until the texts are made again", pg.evaluate("SI.add.token") == tok)
+        pg.click("[data-act=sacancel]")
+        pg.click("[data-act=sadd]")
+        pg.fill("#aform [name=name]", "lisbon-2")
+        pg.click("#aform [type=submit]")
+        pg.wait_for_selector("#aresult pre")
+        check("a new token each time the texts are made", pg.evaluate("SI.add.token") not in ("", tok))
+        served = pg.evaluate("fetch('/api/sites').then(r => r.text())")
+        check("the server answers /api/sites without any token", "token" not in served.lower() and "x" * 24 not in served)
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.wait_for_timeout(200)
+        check("the dialog fits a 390 px phone", pg.evaluate("document.documentElement.scrollWidth <= 390"))
+        if os.environ.get("SHOT_DIR"):
+            pg.screenshot(path=os.environ["SHOT_DIR"] + "/add-site-390-dark.png", full_page=True)
+        pg.evaluate("document.documentElement.dataset.theme = 'light'")
+        pg.set_viewport_size({"width": 1440, "height": 900})
+        if os.environ.get("SHOT_DIR"):
+            pg.screenshot(path=os.environ["SHOT_DIR"] + "/add-site-light.png", full_page=True)
+        keys = [k for k in pg.evaluate("Object.keys(I18N.en)") if k.startswith("sAdd")]
+        check("every Add-site text exists in English and Portuguese", all(k in pg.evaluate("Object.keys(I18N.pt)") for k in keys), keys)
+        pg.click("[data-act=sacancel]")
+        pg.goto(EDIT_URL + "/#/targets")
+        pg.wait_for_timeout(200)
+        check("leaving the Sites page drops the token", pg.evaluate("SI.add") is None)
+    try:
+        add_site_checks()
+    except Exception as e:
+        check("the Add-site checks ran", False, f"{type(e).__name__}: {e}")
     try:
         signout_and_save()
     except Exception as e:

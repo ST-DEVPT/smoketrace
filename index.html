@@ -105,6 +105,10 @@ a.node { text-decoration: none; }
 .cmd { display: flex; align-items: center; gap: 8px; margin: 8px 0 14px; padding: 8px 8px 8px 12px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); }
 .cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 12.5px/1.5 "Plex Mono", ui-monospace, monospace; }
 .cmd .btn { height: 28px; padding: 0 10px; font-size: 12px; }
+.snipw { margin: 16px 0 0; }
+.snip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.snip-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.snip { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); font: 12.5px/1.5 "Plex Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .side > #tree { margin-bottom: 18px; }
 .main { min-width: 0; width: 100%; max-width: 1600px; padding: 30px 36px 64px; }
 .offline-banner { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding: 9px 13px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
@@ -513,6 +517,18 @@ const I18N = {
     sLede: "Each site finds its own public address once an hour (one DNS question to Google's name servers); the network and country it is announced from come from Team Cymru. Type a place, a country or a provider where what was found is wrong.",
     sLedeOff: "ASN=0: sites do not look up their public address, so only what is typed in here is shown.",
     sWhyPassword: "Read-only: set PASSWORD to edit sites here.", sWhyDemo: "The demo's sites are fixed.",
+    sAdd: "Add site", sAddTitle: "New site", sAddName: "Name", sAddNameHelp: "Letters, digits, _ and -, up to 32 characters. Not all.",
+    sAddMake: "Make the texts", sAddBadName: "Use 1 to 32 letters, digits, _ or -, and not all.", sAddTaken: n => `${n} is already a site.`,
+    sAddOnce: "The token below is shown once. smoketrace does not store it: it goes into the server's AGENTS setting and into this site's settings. Copy it before you leave this page; the page keeps it only until you leave.",
+    sAddMode: "How the rounds arrive", sAddPush: "The site sends them", sAddPull: "The server fetches them", sAddSrv: "Server address",
+    sAddLoop: "This is a loopback address: only this computer can reach it, so an agent elsewhere cannot. Set PUBLIC_URL on the server to the address agents use.",
+    sAddHttp: "Plain http over the internet sends the token unencrypted. Use https, through a reverse proxy or a VPN.",
+    sAddKeep: "<your current sites>", sAddAgentsT: "On the server: add this to AGENTS, then restart the server",
+    sAddAgentsHelp: "Keep the entries of your current sites as they are: the placeholder stands for them.",
+    sAddPullNote: "Replace this-site-address with the address where the server reaches this site (port 8100, open to the server only).",
+    sAddDockerT: "At the new site, with Docker: one command", sAddComposeT: "Or a compose file, docker-compose.agent.yml", sAddEnvT: "And next to it, the file .env",
+    sAddInstallT: "Or on Debian or Ubuntu with systemd", sAddInstallNote: "Downloads the script, then installs the agent as a service.",
+    sAddSelect: "If Copy does nothing, select the text in its box and copy it with Ctrl+C or Cmd+C.", sAddDone: "Done",
     sEditTitle: n => `Where is ${n}?`, sPlaceHelp: "A city, a building, a rack: whatever tells you where it is.",
     sCountryHelp: f => f ? `Two letters. Found: ${f}.` : "Two letters, like PT.", sProviderHelp: f => f ? `Found: ${f}.` : "Its ISP or host.",
     sNoteHelp: "Anything else worth knowing: the link, who to call.", sSaved: n => `Saved ${n}.`, sNone: "Not known yet",
@@ -612,6 +628,18 @@ const I18N = {
     sLede: "Cada local descobre o seu endereço público uma vez por hora (uma pergunta DNS aos servidores de nomes da Google); a rede e o país de onde é anunciado vêm da Team Cymru. Escreva um sítio, um país ou um operador onde o que foi encontrado estiver errado.",
     sLedeOff: "ASN=0: os locais não descobrem o endereço público, por isso só aparece o que for escrito aqui.",
     sWhyPassword: "Só leitura: defina PASSWORD para editar os locais aqui.", sWhyDemo: "Os locais da demo são fixos.",
+    sAdd: "Adicionar local", sAddTitle: "Novo local", sAddName: "Nome", sAddNameHelp: "Letras, algarismos, _ e -, até 32 caracteres. Não pode ser all.",
+    sAddMake: "Gerar os textos", sAddBadName: "Use de 1 a 32 letras, algarismos, _ ou -, e não all.", sAddTaken: n => `${n} já é um local.`,
+    sAddOnce: "O token abaixo só é mostrado agora. O smoketrace não o guarda: vai para a definição AGENTS do servidor e para as definições deste local. Copie-o antes de sair desta página; a página só o mantém até sair.",
+    sAddMode: "Como chegam as rondas", sAddPush: "O local envia", sAddPull: "O servidor vai buscá-las", sAddSrv: "Endereço do servidor",
+    sAddLoop: "É um endereço de loopback: só este computador o alcança, por isso um agente noutro sítio não. Defina PUBLIC_URL no servidor com o endereço que os agentes usam.",
+    sAddHttp: "http simples pela internet envia o token sem cifra. Use https, através de um proxy inverso ou de uma VPN.",
+    sAddKeep: "<os locais atuais>", sAddAgentsT: "No servidor: acrescente isto a AGENTS e reinicie o servidor",
+    sAddAgentsHelp: "Mantenha as entradas dos locais atuais como estão: o marcador representa-as.",
+    sAddPullNote: "Troque this-site-address pelo endereço onde o servidor alcança este local (porta 8100, aberta só para o servidor).",
+    sAddDockerT: "No novo local, com Docker: um comando", sAddComposeT: "Ou um ficheiro compose, docker-compose.agent.yml", sAddEnvT: "E ao lado, o ficheiro .env",
+    sAddInstallT: "Ou em Debian ou Ubuntu com systemd", sAddInstallNote: "Transfere o script e depois instala o agente como serviço.",
+    sAddSelect: "Se Copiar não fizer nada, selecione o texto na sua caixa e copie com Ctrl+C ou Cmd+C.", sAddDone: "Concluído",
     sEditTitle: n => `Onde fica ${n}?`, sPlaceHelp: "Uma cidade, um edifício, um bastidor: o que disser onde está.",
     sCountryHelp: f => f ? `Duas letras. Encontrado: ${f}.` : "Duas letras, como PT.", sProviderHelp: f => f ? `Encontrado: ${f}.` : "O ISP ou alojamento.",
     sNoteHelp: "O que mais valer a pena saber: a ligação, a quem ligar.", sSaved: n => `${n} guardado.`, sNone: "Ainda não se sabe",
@@ -847,7 +875,7 @@ function route() {
     REQ.det++; REQ.trace++;
     window.scrollTo(0, 0);
     renderSide();
-    if (page === "targets") { renderTargets(); loadTargets(); } else { SI.edit = null; renderSites(); loadSites(); }
+    if (page === "targets") { renderTargets(); loadTargets(); } else { SI.edit = SI.add = null; renderSites(); loadSites(); }
     $("#view h1")?.focus({ preventScroll: true });
     return;
   }
@@ -1075,7 +1103,7 @@ function showFieldError(field, msg) {
 }
 
 // ---------- sites: where each vantage point is ----------
-const SI = { data: null, err: null, edit: null, saved: "", busy: false };     // edit: a site's name
+const SI = { data: null, err: null, edit: null, add: null, saved: "", busy: false };     // edit: a site's name
 async function loadSites() {
   const tok = ++REQ.si;
   try { const d = await api("/api/sites"); if (tok !== REQ.si) return; SI.data = d; SI.err = null; }
@@ -1102,8 +1130,9 @@ function renderSites() {
       <td>${s.place ? esc(s.place) : dim("—")}${s.note ? `<div class="sub">${esc(s.note)}</div>` : ""}</td>
       <td class="hide-s muted">${last(s)}</td><td class="hide-s mono">${ver(s)}</td><td class="hide-s num">${s.targets}</td>
       <td class="act">${d.editable ? `<button class="link" data-sedit="${esc(s.name)}">${t("tEdit")}</button>` : ""}</td></tr>`).join("");
-  v.innerHTML = head(lede) + (SI.edit ? siteForm(d.sites.find(s => s.name === SI.edit)) : "")
-    + `<div class="ttools"><span class="count">${t("sCount", d.sites.length)}</span><span class="grow"></span>${SI.saved ? `<span class="count">${esc(SI.saved)}</span>` : ""}</div>
+  v.innerHTML = head(lede) + (SI.edit ? siteForm(d.sites.find(s => s.name === SI.edit)) : "") + (SI.add ? addPanel(d) : "")
+    + `<div class="ttools"><span class="count">${t("sCount", d.sites.length)}</span><span class="grow"></span>
+      ${d.editable && !SI.edit && !SI.add ? `<button class="btn" type="button" data-act="sadd">${t("sAdd")}</button>` : ""}${SI.saved ? `<span class="count">${esc(SI.saved)}</span>` : ""}</div>
     <div class="tw"><table class="tlist slist"><thead><tr><th>${t("sSite")}</th><th>${t("sIp")}</th><th>${t("sNet")}</th><th>${t("sCountry")}</th>
       <th>${t("sPlace")}</th><th class="hide-s">${t("sLast")}</th><th class="hide-s">${t("sVer")}</th><th class="hide-s num">${t("sTargets")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
   if (SI.edit) $("#sform [name=place]")?.focus();
@@ -1139,6 +1168,74 @@ async function saveSite() {
     if (slot) { slot.textContent = e.message; f.elements[e.field].setAttribute("aria-invalid", "true"); f.elements[e.field].focus(); }
     else { const el = $("#sformErr"); if (el) el.textContent = e.message; }
   } finally { SI.busy = false; const again = $("#sform [type=submit]"); if (again) again.disabled = false; }
+}
+
+// The texts for one new site. Nothing here reaches the server: the token is made in this page and shown once.
+const NAME_JS = /^(?!all$)[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;     // the server's NAME_RE
+// private, link-local and VPN address space (100.64/10 is Tailscale and other overlays), .local names, one-word names
+const PRIVATE_HOST = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[f[cd])|\.(local|lan|home\.arpa)$|^[^.:]+$/i;
+function newToken() {                                          // 24 random bytes: 48 hex characters
+  return [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function addWarnings(srv) {
+  let u;
+  try { u = new URL(srv); } catch { return []; }
+  if (/^(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(u.hostname)) return [t("sAddLoop")];
+  return u.protocol === "http:" && !PRIVATE_HOST.test(u.hostname) ? [t("sAddHttp")] : [];
+}
+function snip(label, text, help = "") {
+  return `<div class="snipw"><div class="snip-head"><h3>${label}</h3><button class="btn" type="button" data-copy="${esc(text)}">${t("uCopy")}</button></div>
+    ${help ? `<p class="hint">${esc(help)}</p>` : ""}<pre class="snip" tabindex="0">${esc(text)}</pre></div>`;
+}
+function addPanel(d) {
+  const a = SI.add;
+  if (!a.token) return `<form class="tform" id="aform" novalidate><h2>${t("sAddTitle")}</h2>
+    <div class="fgrid"><label class="fld wide"><span>${t("sAddName")}</span>
+      <input name="name" value="${esc(a.name)}" maxlength="32" autocomplete="off" spellcheck="false" class="mono" aria-describedby="aNameH">
+      <small id="aNameH">${t("sAddNameHelp")}</small></label></div>
+    <p class="hint ferr-all" id="aformErr" role="alert"></p>
+    <div class="factions"><button class="btn primary" type="submit">${t("sAddMake")}</button>
+      <button class="btn" type="button" data-act="sacancel">${t("tCancel")}</button></div></form>`;
+  const srv = d.public_url || location.origin, name = a.name, tok = a.token, pull = a.pull;
+  const others = d.sites.filter(s => s.kind !== "local").map(s => s.name);       // their tokens are not in this page
+  const entry = pull ? `${name}=${tok}@http://<this-site-address>:8100` : `${name}=${tok}`;
+  const agents = `AGENTS=${[...(others.length ? [t("sAddKeep")] : []), entry].join(",")}`;
+  const link = pull ? "LISTEN: 0.0.0.0:8100" : `SERVER: ${srv}`;
+  const run = `docker run -d --name smoketrace-agent --restart unless-stopped --network host --pids-limit 512 --read-only --cap-drop ALL --cap-add NET_RAW --security-opt no-new-privileges:true ${pull ? "-e LISTEN=0.0.0.0:8100" : `-e SERVER=${srv}`} -e TOKEN=${tok} ghcr.io/st-devpt/smoketrace:latest`;
+  const compose = ["services:", "  smoketrace-agent:", "    image: ghcr.io/st-devpt/smoketrace:latest", "    container_name: smoketrace-agent",
+    "    restart: unless-stopped", "    network_mode: host", "    pids_limit: 512", "    environment:",
+    "      TOKEN: ${TOKEN:?put TOKEN in a file named .env next to this one}", `      ${link}`,
+    "    read_only: true", "    cap_drop: [ALL]", "    cap_add: [NET_RAW]", '    security_opt: ["no-new-privileges:true"]'].join("\n");
+  const get = "curl -fsSLO https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/install.sh";
+  const inst = pull ? `sudo env TOKEN=${tok} sh install.sh --agent --listen 0.0.0.0:8100 --name ${name}`
+    : `sudo env TOKEN=${tok} sh install.sh --agent --server ${srv} --name ${name}`;
+  return `<section class="tform" id="aresult" aria-labelledby="aresT" tabindex="-1">
+    <h2 id="aresT">${t("sAddTitle")}: ${esc(name)}</h2>
+    <p class="hint">${t("sAddOnce")}</p>
+    ${addWarnings(srv).map(w => `<p class="hint warn-t" role="alert">${esc(w)}</p>`).join("")}
+    <div class="seg" role="group" aria-label="${t("sAddMode")}" style="margin-top:14px">
+      <button type="button" data-act="smode" data-m="push" aria-pressed="${!pull}">${t("sAddPush")}</button>
+      <button type="button" data-act="smode" data-m="pull" aria-pressed="${pull}">${t("sAddPull")}</button></div>
+    <p class="hint">${t("sAddSrv")}: <code>${esc(srv)}</code></p>
+    ${snip(t("sAddAgentsT"), agents, pull ? t("sAddPullNote") : t("sAddAgentsHelp"))}
+    ${snip(t("sAddDockerT"), run)}
+    ${snip(t("sAddComposeT"), compose)}
+    ${snip(t("sAddEnvT"), `TOKEN=${tok}`)}
+    ${snip(t("sAddInstallT"), `${get}\n${inst}`, t("sAddInstallNote"))}
+    <p class="hint">${t("sAddSelect")}</p>
+    <div class="factions"><button class="btn" type="button" data-act="sacancel">${t("sAddDone")}</button></div>
+  </section>`;
+}
+function makeSiteTexts() {
+  const f = $("#aform"), name = f.elements.name.value.trim(), taken = SI.data.sites.some(s => s.name === name);
+  if (!NAME_JS.test(name) || taken) {
+    $("#aformErr").textContent = taken ? t("sAddTaken", name) : t("sAddBadName");
+    f.elements.name.setAttribute("aria-invalid", "true"); f.elements.name.focus();
+    return;
+  }
+  SI.add = { name, pull: SI.add.pull, token: newToken() };
+  renderSites();
+  $("#aresult")?.focus();
 }
 
 // ---------- filtering ----------
@@ -2028,6 +2125,9 @@ document.addEventListener("click", e => {
   if (ds.tedit) { editTarget(ds.tedit); return; }
   if (ds.sedit) { SI.edit = ds.sedit; SI.saved = ""; renderSites(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
   if (ds.act === "scancel") { SI.edit = null; renderSites(); return; }
+  if (ds.act === "sadd") { SI.edit = null; SI.add = { name: "", pull: false, token: null }; renderSites(); $("#aform [name=name]")?.focus(); return; }
+  if (ds.act === "sacancel") { SI.add = null; renderSites(); return; }
+  if (ds.act === "smode") { SI.add.pull = ds.m === "pull"; renderSites(); $(`[data-act=smode][data-m=${ds.m}]`)?.focus(); return; }
   if (ds.act === "update") { askUpdate(); return; }
   if (ds.act === "uhow") { updDialog(); return; }
   if (ds.act === "uclose") { $("#udlg").close(); return; }
@@ -2063,6 +2163,7 @@ document.addEventListener("click", e => {
 document.addEventListener("submit", e => {
   if (e.target.id === "tform") { e.preventDefault(); saveTarget("save"); }
   if (e.target.id === "sform") { e.preventDefault(); saveSite(); }
+  if (e.target.id === "aform") { e.preventDefault(); makeSiteTexts(); }
 });
 document.addEventListener("input", e => {
   if (e.target.id !== "tq") return;
