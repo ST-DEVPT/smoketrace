@@ -1,29 +1,44 @@
 # smoketrace server with its history in MariaDB instead of SQLite: docker-compose.yml plus a database of its own.
 #
+# Before the first start, create a file named .env next to this one, with two lines:
+#   PASSWORD=a-long-password-for-the-page
+#   DB_PASSWORD=a-long-password-for-the-database
+# DB_PASSWORD is used twice, by smoketrace and by MariaDB, so both always agree. Optional: TZ=Europe/Lisbon.
+# In .env, put a value that holds a '$' inside single quotes. Without both, compose refuses to start.
+#
+# Moving from docker-compose.yml with its history in SQLite? The database password is set when MariaDB first creates
+# its data folder, not from this file: DB_PASSWORD must then be the password the database already has, or
+# smoketrace cannot sign in. Keep an existing ./mariadb folder and use the password you had there.
+#
 #   mkdir smoketrace && cd smoketrace
 #   curl -O https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/docker-compose.mariadb.yml
-#   (change PASSWORD and both database passwords below: DB_PASSWORD and MARIADB_PASSWORD are the same one)
+#   (create .env, as above)
 #   docker compose -f docker-compose.mariadb.yml up -d
 #
 # Every other option is in docker-compose.yml and the README; they all work here too.
 # A MariaDB you already run: leave out the mariadb service and point DB at it.
+# BIND is 127.0.0.1 here too: the page answers on this computer only. Set it to 0.0.0.0 to open it to your network.
 
 services:
   smoketrace:
-    image: ghcr.io/st-devpt/smoketrace:latest
+    image: ghcr.io/st-devpt/smoketrace:latest      # or pin a version: ghcr.io/st-devpt/smoketrace:0.18
     container_name: smoketrace
     restart: unless-stopped
     network_mode: host            # traceroutes start at your real gateway, not at Docker's bridge
+    pids_limit: 2048              # threads count too: about 110 at the defaults, about 300 at TRACE_PARALLEL=64
+    # mem_limit: 1g               # measured: a board of 555 targets peaks at 3.9 MB; five sites and three ranges about
+    #                             # 70 MB. mtr memory is not measured yet: use 2g at TRACE_PARALLEL=64. Off by default.
     depends_on:
       mariadb: {condition: service_healthy}
     volumes:
       - ./data:/data              # your targets (the history is in MariaDB)
     environment:
-      TZ: Europe/Lisbon
+      TZ: ${TZ:-UTC}              # the time zone for the logs (set it in .env, e.g. TZ=Europe/Lisbon)
+      PASSWORD: ${PASSWORD:?put PASSWORD in a file named .env next to this one}   # the sign-in for the page and its API
+      BIND: 127.0.0.1             # this computer only; 0.0.0.0 to open the page to the network
       NAME: home
-      PASSWORD: change-me
       DB: mariadb://smoketrace@127.0.0.1:3306/smoketrace     # the mariadb service below, on this host's loopback
-      DB_PASSWORD: change-this-database-password
+      DB_PASSWORD: ${DB_PASSWORD:?put DB_PASSWORD in a file named .env next to this one}
     logging:
       options: {max-size: 10m, max-file: "3"}
     read_only: true
@@ -42,7 +57,7 @@ services:
     environment:
       MARIADB_DATABASE: smoketrace
       MARIADB_USER: smoketrace
-      MARIADB_PASSWORD: change-this-database-password
+      MARIADB_PASSWORD: ${DB_PASSWORD:?put DB_PASSWORD in a file named .env next to this one}   # as smoketrace's
       MARIADB_RANDOM_ROOT_PASSWORD: "1"
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
