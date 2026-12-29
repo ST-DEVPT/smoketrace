@@ -100,6 +100,13 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
 
+def target_id(group, name):
+    """The id of a target: its slug, or a hash when the name has no ASCII letters or digits (東京 -> t-xxxxxxxxxx).
+    Only names that could not be an id before change; every id that worked stays as it was."""
+    s = f"{group}-{name}"
+    return slug(s)[:200].strip("-") or "t-" + hashlib.sha1(s.encode()).hexdigest()[:10]
+
+
 def make_target(tid, group, name, host, probe="icmp", port=None, lookup=None, slaves=None, master=True,
                 loss_warn=None, loss_crit=None, latency_warn=None):
     """slaves None: every agent probes it; master: the server's own probe does too. Thresholds None: the defaults."""
@@ -117,7 +124,7 @@ def check_target(t):
         raise ValueError(f"invalid host {t.get('host')!r}")
     if t.get("probe") not in PROBES:
         raise ValueError(f"unknown probe {t.get('probe')!r}")
-    if t["probe"] == "tcp" and not (isinstance(t.get("port"), int) and 1 <= t["port"] <= 65535):
+    if t["probe"] == "tcp" and not (type(t.get("port")) is int and 1 <= t["port"] <= 65535):
         raise ValueError(f"bad TCP port {t.get('port')!r}")
     if t["probe"] == "dns" and not (isinstance(t.get("lookup"), str) and LOOKUP_RE.fullmatch(t["lookup"])):
         raise ValueError(f"bad DNS lookup {t.get('lookup')!r}")
@@ -137,7 +144,7 @@ def parse_host(value):
     v = value.strip()
     if v.startswith("tcp://"):
         host, _, port = v[6:].rpartition(":")
-        return {"host": host.strip("[]"), "probe": "tcp", "port": int(port) if port.isdigit() else None}
+        return {"host": host.strip("[]"), "probe": "tcp", "port": int(port) if port.isdecimal() else None}
     if v.startswith("dns://"):
         host, _, name = v[6:].partition("/")
         return {"host": host, "probe": "dns", "lookup": name or "example.com"}
@@ -157,13 +164,14 @@ def load_targets(path):
     targets, seen = [], set()
     for group in cp.sections():
         for name, value in cp[group].items():
-            tid = slug(f"{group}-{name}")
+            tid = target_id(group, name)
             try:
                 t = make_target(tid, group, name, **parse_host(value))
             except ValueError as e:
                 raise SystemExit(f"{path}: {group}/{name}: {e}")
-            if tid in seen:
-                raise SystemExit(f"{path}: duplicate target: {group}/{name}")
+            if tid in seen:          # two names that slug alike ("東京" and "大阪"): the later one gets a hash suffix
+                tid = f"{tid[:193]}-{hashlib.sha1(f'{group}-{name}'.encode()).hexdigest()[:6]}"
+                t["id"] = tid
             seen.add(tid)
             targets.append(t)
     return targets
@@ -179,12 +187,13 @@ def address(t):
 EDITABLE = ("group", "name", "address", "slaves", "master", "loss_warn", "loss_crit", "latency_warn")
 
 
-def target_from(d, tid):
-    """A target from the page's fields (or a targets.json entry); ValueError names the field that is wrong."""
+def target_from(d, tid, strict=True):
+    """A target from the page's fields (or a targets.json entry); ValueError names the field that is wrong.
+    strict=False keeps the label rules off: a targets.json written before they existed still loads."""
     group, name = str(d.get("group") or "").strip(), str(d.get("name") or "").strip()
-    if not group or len(group) > 120 or any(c in group for c in "[]\n\r"):
+    if not group or (strict and (len(group) > 120 or any(c in group for c in "[]\n\r"))):
         raise ValueError("group: a name without [ ] or line breaks, up to 120 characters")
-    if not name or len(name) > 120 or any(c in name for c in "=\n\r"):
+    if not name or (strict and (len(name) > 120 or any(c in name for c in "=\n\r"))):
         raise ValueError("name: a name without = or line breaks, up to 120 characters")
     slaves = d.get("slaves")
     if slaves is not None and not (isinstance(slaves, list) and all(isinstance(x, str) and NAME_RE.fullmatch(x) for x in slaves)):
@@ -210,7 +219,7 @@ def load_json_targets(path):
     -> (targets, the agents it already knew, or None when it predates that list)"""
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
-        targets = [target_from(d, d["id"]) for d in body["targets"]]
+        targets = [target_from(d, d["id"], strict=False) for d in body["targets"]]
         known = body.get("agents")
         if known is not None and not (isinstance(known, list) and all(isinstance(x, str) for x in known)):
             raise ValueError("agents: a list of agent names")
@@ -244,12 +253,14 @@ def edit_targets(targets, op, d):
         raise ValueError("op: save or delete")
     if d.get("id") and i is None:
         raise ValueError("id: no such target")
-    tid = out[i]["id"] if i is not None else slug(f"{d.get('group')}-{d.get('name')}")
+    tid = out[i]["id"] if i is not None else target_id(str(d.get("group")), str(d.get("name")))
     taken = {t["id"] for k, t in enumerate(out) if k != i}
     base, n = tid, 2
     while tid in taken:                    # a new target never takes an old one's id (nor its history)
         tid, n = f"{base}-{n}", n + 1
     t = target_from(d, tid)
+    if t["loss_warn"] is not None and t["loss_crit"] is not None and t["loss_warn"] > t["loss_crit"]:
+        raise ValueError("loss_warn: must not be above loss_crit")    # a warning above the critical level never shows
     if any((x["group"], x["name"]) == (t["group"], t["name"]) for k, x in enumerate(out) if k != i):
         raise ValueError("name: this group already has a target with that name")
     if i is None:
@@ -373,6 +384,11 @@ def parse_smokeping(lines):
     return secs
 
 
+def clean(s):
+    """A label the target page and targets.json can hold: no [ ] = or line breaks, at most 120 characters."""
+    return re.sub(r"[\[\]=\r\n]+", " ", str(s)).strip()[:120]
+
+
 def smokeping_targets(secs):
     """Targets with a host and a supported probe; groups from the + / ++ tree; probe settings inherited."""
     probes, parent = {}, None   # probe name -> (kind of probe, its attributes)
@@ -389,7 +405,7 @@ def smokeping_targets(secs):
         while stack[-1][0] >= level:
             stack.pop()
         _, path, labels, inherit = stack[-1]
-        path, labels = path + [name], labels + [attrs.get("menu") or attrs.get("title") or name]
+        path, labels = path + [name], labels + [clean(attrs.get("menu") or attrs.get("title") or name) or name]
         inherit = {**inherit, **{k: attrs[k] for k in INHERITED if k in attrs}}
         stack.append((level, path, labels, inherit))
         host = attrs.get("host")
@@ -405,13 +421,24 @@ def smokeping_targets(secs):
             skipped.append(f"{where} (probe {inherit['probe']})")
             continue
         tid = slug("-".join(path))
+
+        def num(k):      # a limit the page could not use is dropped with a log line; nan fails the range check
+            if inherit.get(k) is None:
+                return None
+            try:
+                v = float(inherit[k])
+            except ValueError:
+                v = None
+            if v is None or not 0 <= v <= (60000 if k == "latency_warn" else 100):
+                log(f"{where}: {k} = {inherit[k]!r} ignored")
+                return None
+            return v
         try:
-            num = lambda k: None if inherit.get(k) is None else float(inherit[k])
             port = inherit.get("port") or pattrs.get("port") or "80"
             t = make_target(tid, " / ".join(labels[:-1]) or "Targets", labels[-1], host, probe=kind,
                             port=int(port) if kind == "tcp" else None,
                             lookup=(inherit.get("lookup") or pattrs.get("lookup") or "example.com") if kind == "dns" else None,
-                            slaves=inherit.get("slaves", "").split(),
+                            slaves=[x for x in inherit.get("slaves", "").split() if NAME_RE.fullmatch(x)],
                             master=inherit.get("nomasterpoll", "no").lower() not in ("yes", "true", "1"),
                             loss_warn=num("loss_warn"), loss_crit=num("loss_crit"), latency_warn=num("latency_warn"))
         except ValueError as e:
@@ -2572,6 +2599,8 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(body)
             with EDIT_LOCK:
                 new = edit_targets(self.targets, d.get("op"), d)
+                for t in new:       # the whole list must load again before anything is written: no 500 after the write
+                    target_from({k: address(t) if k == "address" else t[k] for k in EDITABLE}, t["id"], strict=False)
                 save_json_targets(CONFIG["edited"], new, self.agents)
                 apply_config(CONFIG["args"], load_config(CONFIG["args"]))
         except (ValueError, AttributeError, TypeError) as e:

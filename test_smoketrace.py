@@ -121,6 +121,62 @@ def test_a_typo_in_the_targets_file_keeps_the_last_good_config():
             assert [t["id"] for t in st.Handler.targets] == ["lan-router"], bad
 
 
+def test_imports_and_saves_load_again():
+    # SmokePing labels with [ ] = and a 130-character menu, a nan and an out-of-range limit, a slave with a dot
+    text = ("*** Targets ***\nprobe = FPing\nslaves = office.lan porto\n+ Lan\nmenu = a=b [x] " + "y" * 130 +
+            "\n++ Router\nhost = 1.1.1.1\nloss_warn = -5\nloss_crit = nan\n")
+    (t,) = st.smokeping_targets(st.parse_smokeping(text.splitlines()))
+    assert not set("[]=") & set(t["group"] + t["name"]) and len(t["group"]) <= 120, t
+    assert t["loss_warn"] is None and t["loss_crit"] is None and t["slaves"] == ["porto"], t
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.json")
+        st.save_json_targets(f, [t], ["porto"])
+        (back, known) = st.load_json_targets(f)
+        assert [x["id"] for x in back] == [t["id"]] and known == ["porto"]
+    try:
+        st.target_from({"group": "a[b", "name": "x", "address": "1.1.1.1"}, "a-b-x")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a bracket in a new group name must be refused")
+    assert st.target_from({"group": "a[b", "name": "x", "address": "1.1.1.1"}, "a-b-x", strict=False)["group"] == "a[b"
+
+
+def test_an_edit_is_checked_before_it_is_kept():
+    base = [target("a", loss_warn=1.0, loss_crit=5.0)]
+    d = {"op": "save", "id": "a", "group": "g", "name": "A", "address": "10.0.0.9", "loss_warn": 9.0, "loss_crit": 5.0}
+    try:
+        st.edit_targets(base, "save", d)
+    except ValueError as e:
+        assert str(e).startswith("loss_warn"), e
+    else:
+        raise AssertionError("a warning above the critical level was saved")
+    d.update(loss_warn=1.0)
+    assert st.edit_targets(base, "save", d)[0]["loss_warn"] == 1.0
+
+
+def test_names_that_slug_to_nothing_get_stable_ids():
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "targets.ini")
+        f.write_text("[東京]\nサーバ1 = 1.1.1.1\nサーバ = 3.3.3.3\n[大阪]\nサーバ1 = 2.2.2.2\n"
+                     f"[{'g' * 120}]\n{'n' * 120} = 5.5.5.5\n", encoding="utf-8")
+        ids = [t["id"] for t in st.load_targets(f)]
+        assert len(set(ids)) == len(ids) and all(len(i) <= 200 for i in ids), ids
+        assert [t["id"] for t in st.load_targets(f)] == ids                  # the same every time
+        assert ids[0] == "1" and ids[2].startswith("1-") and ids[2] != ids[0], ids   # slugs alike: the first keeps it
+        assert ids[1].startswith("t-"), ids                                    # no ASCII at all: a hash
+
+
+def test_a_bool_or_a_digit_is_not_a_port():
+    for bad in (True, "443", 2.0):
+        try:
+            st.make_target("x", "g", "x", "1.1.1.1", probe="tcp", port=bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"port {bad!r} accepted")
+    assert st.parse_host("tcp://1.1.1.1:²")["port"] is None
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)
