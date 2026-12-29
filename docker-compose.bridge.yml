@@ -13,7 +13,7 @@
 # network (change the ports line below). Ping works too, with the extra latency of the virtual machine.
 #
 #   Before the first start, create a file named .env next to this one, with a password for the page:
-#   PASSWORD=a-long-password-for-the-page
+#   PASSWORD=<random, e.g. from: head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'>
 #
 #   curl -O https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/docker-compose.bridge.yml
 #   (create .env, as above)

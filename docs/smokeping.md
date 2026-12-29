@@ -28,17 +28,17 @@ The secrets file is often readable by SmokePing's user only. The container runs 
 | SmokePing | smoketrace |
 | --- | --- |
 | `*** Targets ***`, the `+` / `++` / `+++` tree | the targets; the tree becomes the groups, `menu` (or `title`) the names |
-| `@include` | followed, relative to the including file |
+| `@include` | followed, relative to the including file; only a regular file of at most 4 MB, under the config's own folder or one of the SmokePing folders listed in [SECURITY.md](../SECURITY.md#files-and-the-smokeping-import) |
 | `FPing`, `FPing6`, `TCPPing` (`port`), `DNS` (`lookup`) and their subprobes | probed as ICMP, TCP and DNS; other probes (Curl, SSH…) and multi-host graphs are listed in the log and left out |
 | `*** Slaves ***` and its `secrets` file | the agents: a slave's name, with its secret as the agent's `TOKEN`; `url = http://…` under a slave makes the server fetch from it |
-| `slaves = porto office` | which agents probe the target (inherited, as in SmokePing); an agent no target names, such as one added in `AGENTS` later, probes them all |
+| `slaves = porto office` | which agents probe the target (inherited, as in SmokePing). A slave that no target names probes nothing |
 | `nomasterpoll = yes` | the server leaves the target to its agents |
 | `step`, `pings` in `*** Database ***` | the round length and the pings per round, for the server and every agent |
 | `loss_warn`, `loss_crit` (in %), `latency_warn` (in ms) | smoketrace's own per-target limits, inherited down the tree |
 | `*** Alerts ***`, `*** Presentation ***` | not used: [alerts](../README.md#alerts) are smoketrace's own |
 
 The server re-reads the config (every included file and the secrets) when one of them changes, before its next
-round; the agents get the new list on theirs. A broken edit is logged and the last good config stays.
+round; the agents get the new list on theirs. A broken edit is logged and the last good config stays. An include outside the allowed folders is skipped, with a line in the log.
 
 ## Editing on the page
 

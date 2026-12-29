@@ -2,6 +2,80 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## [0.18.0] - 2026-12-29
+
+**Before you upgrade**
+
+- `PASSWORD=change-me` (the sample value) stops the server at start. Set your own password in `docker-compose.yml`
+  or `.env`. To run with the sample anyway, set `ALLOW_DEFAULT_PASSWORD=1`; the page then warns in the log.
+- Everyone signs in once more. Sessions are now signed with a random key kept in the database, and sign-out really
+  ends a session.
+- The example compose files and the systemd unit bind to `127.0.0.1`. Existing compose files are unchanged, and the
+  image still listens on every interface, so an existing install keeps its page on the network.
+- A site cannot be called `all`. If `AGENTS` names one, rename it before you upgrade, or the server will not start.
+- Sample tokens (any token starting `paste-`, from the example files) are refused for `AGENTS` and `TOKEN`.
+- A SmokePing `Include` is read only from the config's own folder or from `/etc/smokeping`, `/config`,
+  `/usr/local/etc/smokeping` and `/opt/smokeping`. An include elsewhere is skipped, with a line in the log.
+- An agent no longer follows a redirect for its server address, because it would send its token to the new place.
+  The log says where the server redirects; put that address in `SERVER`.
+- `ALERT_COOLDOWN` is new (default `15m`, `0` turns it off): the least time between two alerts about one target.
+  Going down and recovering are never held back by it.
+- Route changes no longer count when a route is cut short by an outage, so counts of route changes (and of
+  `smoketrace_route_changes_24h`) may differ from before the upgrade.
+- SmokePing slaves that no target names probe nothing.
+
+Agents may stay on their version: a 0.17 agent keeps pushing or being pulled. Updating an agent changes little: its
+backlog is sent as compact JSON, and its first round waits for its first targets. The clock and database changes
+are on the server and apply to every agent, old or new.
+
+**Fixed, most serious first**
+
+- **Sign-out works.** It is a form that posts to the server, and the session is refused from then on, also after a
+  restart. Sign-in from another site is refused.
+- **Sign-in is limited per address.** A wrong password costs a growing wait, up to 30 seconds. An IPv6 `/64` counts
+  as one address. Behind a proxy, set `TRUSTED_PROXIES` to the proxy's network: its `X-Forwarded-For` and
+  `X-Forwarded-Proto` headers are believed only from there.
+- **Requests are bounded.** A connection that sends nothing is closed after 30 seconds. Each route has a limit
+  on its body size, and a refused request is answered before its body is read. A busy agent is not starved by the
+  page: agents always get a thread, and one address holds at most 32 connections unless it is a trusted proxy.
+- **No token is sent to a redirect.** Requests that carry a token (agents, the updater) do not follow
+  redirects, and their reads are bounded.
+- **The page runs only its own scripts.** Its inline scripts are allowed by hash, and nothing else, so an injected
+  script does not run.
+- **Writes survive a busy database.** Writes retry when the database is locked
+  (SQLite and MariaDB). Stopping with Ctrl-C or `SIGTERM` finishes the store in progress and checkpoints the
+  database. Old rows are pruned in the background, in short windows, not during a round. An upgrade of an old
+  SQLite database is one transaction.
+- **Alerts are steadier.** A status change is alerted when the last two stored rounds agree, so a single blip is
+  not. After a restart an outage is neither repeated nor lost. Alerts go through one queue and one sender;
+  Discord and ntfy text is cut to their limits; a `429` or a `5xx` answer is retried up to three times. A release
+  is marked as alerted only once its alert is queued. A hop is blamed for loss only when the round lost pings.
+- **Routes are not changed by outages.** A traceroute cut short, or an outage on the route, is not a route change.
+  A rate-limited hop is blamed only when the round's pings were lost too.
+- **One bad target does not blank the rest.** An unresolvable TCP or DNS name no longer stops the latency of every
+  target. A typo in `targets.ini` keeps the last good configuration running. A failing `fping` (no raw sockets)
+  does not mark every ICMP target down.
+- **Targets and SmokePing.** A target's edit is checked as a whole before it is saved; a warning above the critical
+  loss is refused. SmokePing labels with brackets, `=` or long titles no longer break `targets.json` on the next
+  start. Comments and line continuations in SmokePing's config no longer corrupt the node before them.
+- **IPv6 works.** `::1`, `[::1]` and `dns://[...]` are accepted, and `icmp6://` targets are measured over IPv6.
+- **DNS probes** have one fixed deadline and unpredictable query ids.
+- **The page on a phone and with a keyboard.** The chart and the heatmap scrub with a finger; the readout stays on
+  the screen; a first tap on the heatmap shows it and the second opens the target. Target names are links in the
+  table and the cards, focus survives the 60-second refresh, and Escape closes any open dialog. Cards show the
+  board and range they were asked for, and large lists load in batches.
+- **A faster overview.** Canvases are not redrawn from scratch on every frame.
+- **Portuguese.** Decimal commas everywhere, singular forms where they are due, and the page's HTTP error
+  messages in Portuguese. The server's own validation messages are still in English.
+- **Boards read in chunks.** Boards, the overview and `/metrics` read the database a hundred targets at a time, so
+  `all` with many sites sends far fewer queries. A stopped site's metrics keep only its status and last round.
+- **Grafana** shows *No data* when smoketrace is silent, not `0`.
+- **systemd.** Settings written as `Environment=` lines in the unit now take effect. Before, the unit's own flags
+  overrode them, so `DB`, `PORT`, `BIND` and `TARGETS` set that way were ignored; the shipped unit now uses
+  `Environment=` lines only. Secrets go in `/etc/smoketrace.env`, read by root only.
+- **Import from SmokePing (RRD).** Rows are imported at SmokePing's step and fill rounds for hourly rows, so the
+  board shows no gap.
+
 ## [0.17.0] - 2026-12-27
 
 - **Hops have names.** The traceroute shows each public hop's reverse DNS name under its address (also in the

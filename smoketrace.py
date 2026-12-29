@@ -54,7 +54,7 @@ from pathlib import Path
 from secrets import randbelow
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "0.17.0"           # the top of CHANGELOG.md says the same; a test checks
+VERSION = "0.18.0"         # the top of CHANGELOG.md says the same; a test checks
 HERE = Path(__file__).resolve().parent
 STEP = DEFAULT_STEP = 300   # seconds per round (SmokePing default); SmokePing's *** Database *** can change it
 PINGS = DEFAULT_PINGS = 20  # pings per round (SmokePing default); likewise
@@ -3644,7 +3644,7 @@ DEMO_AS = {"AS64496": "HOMENET - Home ISP, PT", "AS64497": "TRANSIT-ONE - Transi
 
 
 DEMO_PTR = {"198.51.100.1": "core1.home-isp.example",   # public stand-ins only: a LAN or CGNAT hop is never named
-            "100.70.42.1": "br-braga.backbone.example", "198.51.100.21": "ae1.lis.transit-one.example",
+            "203.0.113.70": "br-braga.backbone.example", "198.51.100.21": "ae1.lis.transit-one.example",
             "198.51.100.121": "xe-0-0-5.lon.transit-two.example", "1.1.1.1": "one.one.one.one"}
 
 
@@ -3686,7 +3686,8 @@ def demo_probes(t0, remote=False):
         if s in ("site", "cluster", "slow") or host.startswith("10.4"):
             region = host.split(".")[1]
             alt = route and s == "flap"
-            return isp + [(f"100.70.{region}.{2 if alt else 1}", "AS64501"), (host, "AS64502")]
+            backbone = f"203.0.113.{70 + 2 * (int(region) - 42) + (1 if alt else 0)}"   # public documentation range, never CGNAT
+            return isp + [(backbone, "AS64501"), (host, "AS64502")]
         mid = ([(f"198.51.100.{20 + i}", "AS64497"), (f"203.0.113.{100 + i}", "AS64497")] if route == 0 else
                [(f"198.51.100.{120 + i}", "AS64498"), (f"198.51.100.{140 + i}", "AS64498"),
                 (f"203.0.113.{160 + i}", "AS64498")])

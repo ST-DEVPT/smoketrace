@@ -514,10 +514,10 @@ with sync_playwright() as p:
     pg.goto(URL + "/#/")
     pg.wait_for_function("S.b && document.querySelector('[data-view]')")
     rail = "[...document.querySelectorAll('.rail .alert')].filter(a => a.innerText.includes('point at the same hop')).map(a => a.innerText)"
-    check("clusters: the lede's cluster is not repeated in the rail", not any("100.70.42.1" in x for x in pg.evaluate(rail)) and any("198.51.100.1" in x for x in pg.evaluate(rail)), pg.evaluate(rail))
+    check("clusters: the lede's cluster is not repeated in the rail", not any("203.0.113.70" in x for x in pg.evaluate(rail)) and any("198.51.100.1" in x for x in pg.evaluate(rail)), pg.evaluate(rail))
     pg.evaluate("S.b = {...S.b, local: 'porto'}; renderDash();")
     r = pg.evaluate(rail)
-    check("clusters: with a local site named, the rail shows both clusters", len(r) == 2 and any("100.70.42.1" in x for x in r), r)
+    check("clusters: with a local site named, the rail shows both clusters", len(r) == 2 and any("203.0.113.70" in x for x in r), r)
     pg.evaluate("S.b = {...S.b, local: null}; renderDash();")
 
     def keyboard():
