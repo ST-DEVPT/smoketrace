@@ -735,6 +735,7 @@ async function loadBoard() {
     try { b = await api(`/api/board?range=${range}${src ? `&src=${encodeURIComponent(src)}` : ""}`); }
     catch (e) { if (e.status !== 400 || !src) throw e; b = await api(`/api/board?range=${range}`); }   // a source that is gone
     if (tok !== REQ.board) return;
+    if (S.b && (b.source !== S.b.source || b.range !== S.b.range)) listTop();   // a new site or range: the list starts over
     S.b = b; S.src = b.source; S.bAt = Date.now(); setOffline(false);
     S.rf = b.refreshing ? (S.rf || 0) + 1 : 0;          // a newer one is being made: asked for again soon
     if (b.refreshing && S.rf <= 10) setTimeout(() => { if (tok === REQ.board) loadBoard(); }, 3000);
@@ -825,6 +826,7 @@ function setFilters(fn) {
 const csv = v => new Set((v || "").split(",").filter(Boolean));
 function route() {
   const { path, p } = readHash();
+  tableObs?.disconnect(); cardObs?.disconnect(); clearTimeout(miniTimer); wantMinis.clear();   // nothing from the page just left runs on
   const m = path.match(/^\/t\/([^/]+)$/);
   document.body.classList.remove("drawer");
   $("#tip").hidden = true;
@@ -887,6 +889,9 @@ function favicon() {
   $("#fav").href = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${col}"/></svg>`)}`;
   document.title = (n ? `(${n}) ` : "") + (S.id && S.det ? `${S.det.target.name} · smoketrace` : "smoketrace");
 }
+
+// a new order, view, site or range starts the list from the top; a refresh or a return to the overview keeps its place
+const listTop = () => { S.tshown = 0; S.cards = 60; for (const el of [$("#tw"), $("#hmScroll")]) if (el) el.scrollTop = 0; };
 
 // ---------- group tree ----------
 function tree(list) {
@@ -1483,9 +1488,12 @@ function cardsHtml(list) {
 }
 let cardObs = null, miniTimer = 0;
 const wantMinis = new Set();
+// what the card lines were fetched for: a board, a range or a site change makes every line stale
+const minisKey = () => `${S.src}|${S.range}|${S.bAt}`;
+const RETRIED = new Set();     // ids whose batch failed once: asked for again once, not forever
 function watchCards() {
-  const key = `${S.src}|${S.range}|${S.bAt}`;
-  if (key !== S.minisKey) { S.minis = {}; S.minisKey = key; }
+  const key = minisKey();
+  if (key !== S.minisKey) { S.minis = {}; S.minisKey = key; wantMinis.clear(); RETRIED.clear(); }
   cardObs?.disconnect();
   cardObs = new IntersectionObserver(es => {
     for (const e of es) if (e.isIntersecting) { const id = e.target.dataset.card; S.minis[id] ? drawMini(e.target) : wantMinis.add(id); }
@@ -1494,16 +1502,20 @@ function watchCards() {
   document.querySelectorAll("[data-card]").forEach(el => cardObs.observe(el));
 }
 async function fetchMinis() {
-  if (!wantMinis.size) return;
-  const ids = [...wantMinis].slice(0, 120);
+  if (!wantMinis.size || S.view !== "cards" || S.id || S.tpage) return;
+  const key = minisKey(), range = S.range, ids = [...wantMinis].slice(0, 120);     // 120 a request; the rest follow
   ids.forEach(i => wantMinis.delete(i));
   const bySrc = new Map();               // with every site at once, each target's line comes from its own site
   for (const id of ids) { const s = srcFor(id); if (!bySrc.has(s)) bySrc.set(s, []); bySrc.get(s).push(id); }
   try {
-    for (const got of await Promise.all([...bySrc].map(([s, xs]) => api(`/api/minis?range=${S.range}${s ? `&src=${encodeURIComponent(s)}` : ""}&ids=${xs.map(encodeURIComponent).join(",")}`))))
-      Object.assign(S.minis, got);
+    for (const got of await Promise.all([...bySrc].map(([s, xs]) => api(`/api/minis?range=${range}${s ? `&src=${encodeURIComponent(s)}` : ""}&ids=${xs.map(encodeURIComponent).join(",")}`))))
+      if (key === minisKey()) Object.assign(S.minis, got);
+    if (key !== minisKey()) return;      // the board or the range moved on while this was in flight: its cards are gone
     ids.forEach(id => { const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`); if (el) drawMini(el); });
-  } catch {}
+  } catch {
+    ids.forEach(id => { if (!RETRIED.has(id)) { RETRIED.add(id); wantMinis.add(id); } });
+  }
+  if (wantMinis.size) miniTimer = setTimeout(fetchMinis, 0);
 }
 function drawMini(el) {
   const cv = el.querySelector("canvas"), pts = S.minis[el.dataset.card] || [];
@@ -1995,7 +2007,7 @@ document.addEventListener("click", e => {
   if (ds.act === "clearq") { $("#q").value = ""; setFilters(f => { f.q = ""; }); return; }
   if (ds.act === "clearids") { setFilters(f => { f.ids.clear(); }); return; }
   if (ds.act === "clear") { $("#q").value = ""; setFilters(f => { f.st.clear(); f.p.clear(); f.ids.clear(); f.rc = false; f.q = ""; }); return; }
-  if (ds.act === "grouped") { S.grouped = !S.grouped; store.set("grouped", S.grouped ? "1" : "0"); renderDash(); return; }
+  if (ds.act === "grouped") { listTop(); S.grouped = !S.grouped; store.set("grouped", S.grouped ? "1" : "0"); renderDash(); return; }
   if (ds.act === "morecards") { S.cards += 60; renderDash(); return; }
   if (ds.act === "cmp") { S.showCmp = !S.showCmp; store.set("cmp", S.showCmp ? "1" : "0"); loadDetail(); return; }
   if (ds.act === "latest") { pickMoment(null); return; }
@@ -2004,11 +2016,11 @@ document.addEventListener("click", e => {
   if (ds.src) { S.src = ds.src; store.set("src", S.src); S.trace = null; S.traceFor = undefined; S.cmp = null; refresh(); return; }
   if (ds.brange) { S.range = +ds.brange; store.set("brange", S.range); pressOnly("brange", S.range); loadBoard(); return; }
   if (ds.drange) { S.drange = +ds.drange; store.set("range", S.drange); S.hover = null; $("#tip").hidden = true; pressOnly("drange", S.drange); loadDetail(); return; }
-  if (ds.view && ["heat", "table", "cards"].includes(ds.view)) { S.view = ds.view; store.set("view", S.view); renderDash(); return; }
+  if (ds.view && ["heat", "table", "cards"].includes(ds.view)) { listTop(); S.view = ds.view; store.set("view", S.view); renderDash(); return; }
   if (ds.mode) { S.mode = ds.mode; store.set("hmode", S.mode); renderDash(); return; }
   if (ds.tl) { S.tl = ds.tl; renderDash(); return; }
   if (ds.vs) { S.vs = ds.vs; loadTrace(); return; }
-  if (ds.sortk) { S.sort = ds.sortk; store.set("sort", S.sort); renderDash(); return; }
+  if (ds.sortk) { listTop(); S.sort = ds.sortk; store.set("sort", S.sort); renderDash(); return; }
   if (ds.fst) { setFilters(f => f.st.has(ds.fst) ? f.st.delete(ds.fst) : f.st.add(ds.fst)); return; }
   if (ds.fp) { setFilters(f => f.p.has(ds.fp) ? f.p.delete(ds.fp) : f.p.add(ds.fp)); return; }
   if (ds.frc != null) { setFilters(f => { f.rc = !f.rc; }); return; }
@@ -2028,7 +2040,7 @@ document.addEventListener("input", e => {
   TG.q = e.target.value;
   renderTargetList();
 });
-document.addEventListener("change", e => { if (e.target.id === "sort") { S.sort = e.target.value; store.set("sort", S.sort); renderDash(); } });
+document.addEventListener("change", e => { if (e.target.id === "sort") { listTop(); S.sort = e.target.value; store.set("sort", S.sort); renderDash(); } });
 document.addEventListener("scroll", e => { if (e.target.id === "hmScroll") { S.hm = null; $("#tip").hidden = true; drawHeat(); } }, true);
 const view = $("#view");
 view.addEventListener("pointermove", e => {

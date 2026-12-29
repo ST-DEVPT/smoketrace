@@ -271,6 +271,85 @@ with sync_playwright() as p:
     b.close()
 
 
+# ---------- cards and table (2): card lines match their board, batches, one retry, nothing left behind on a route change ----------
+MINIS_SPY = """
+window.__minis = []; window.__failMinis = 0;
+const fetchBefore = window.fetch;
+window.fetch = async (u, o) => {
+  if (String(u).includes('/api/minis')) { __minis.push(String(u)); if (__failMinis > 0) { __failMinis--; throw new Error('down'); } }
+  return fetchBefore(u, o);
+};
+"""
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    pg = b.new_page(viewport={"width": 1440, "height": 900}, bypass_csp=True)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script(SLOW)
+    pg.goto(URL + "/#/")
+    pg.wait_for_function("S.b && document.querySelector('#hm')")
+    pg.click("[data-view=cards]")
+    pg.wait_for_selector("[data-card] canvas")
+    pg.wait_for_timeout(600)
+    pg.evaluate(MINIS_SPY)
+
+    # a. a card line that answers after the board it belongs to was replaced does not paint over the new one
+    pg.evaluate("window.__slow = [['/api/minis?range=86400', 2500]]")
+    pg.evaluate("loadBoard()")                           # a refresh: new lines asked for, the 24 h ones slowed
+    pg.wait_for_timeout(300)
+    pg.click("[data-brange='604800']")
+    pg.wait_for_function("S.range === 604800 && S.b.range === 604800")
+    pg.wait_for_timeout(3200)
+    r = pg.evaluate("""(async () => {
+      const id = document.querySelector('[data-card]').dataset.card, src = srcFor(id);
+      const fresh = await (await fetch(`/api/minis?range=604800${src ? '&src=' + encodeURIComponent(src) : ''}&ids=${encodeURIComponent(id)}`)).json();
+      return [S.minis[id] !== undefined, JSON.stringify(fresh[id]) === JSON.stringify(S.minis[id])];
+    })()""")
+    check("cards: a late line from the 24 h range does not stay on a 7 d card", r == [True, True], r)
+    pg.evaluate("window.__slow = []")
+
+    # b. 250 cards wanted: asked in batches of at most 120, all of them
+    pg.evaluate("window.__minis = []; for (let i = 0; i < 250; i++) wantMinis.add('fake-' + i); fetchMinis();")
+    pg.wait_for_timeout(1200)
+    sizes = pg.evaluate("__minis.map(u => decodeURIComponent(u.split('ids=')[1]).split(',').length)")
+    check("cards: 250 wanted, asked in batches of 120 or fewer, all 250 asked", sum(sizes) == 250 and max(sizes) <= 120 and pg.evaluate("wantMinis.size") == 0, sizes)
+
+    # c. a batch that fails is asked again once, then left alone
+    pg.evaluate("window.__minis = []; window.__failMinis = 1; wantMinis.add(S.b.targets[0].id); fetchMinis();")
+    pg.wait_for_timeout(1000)
+    n1 = pg.evaluate("__minis.filter(u => u.includes(S.b.targets[0].id)).length")
+    pg.wait_for_timeout(800)
+    n2 = pg.evaluate("__minis.filter(u => u.includes(S.b.targets[0].id)).length")
+    check("cards: a failed batch is asked again once", n1 == 2 and n2 == 2, [n1, n2])
+
+    # d. leaving the overview stops the card observers and drops the wanted lines
+    pg.evaluate("window.__disc = 0; const disconnectBefore = IntersectionObserver.prototype.disconnect; IntersectionObserver.prototype.disconnect = function () { __disc++; return disconnectBefore.call(this); }; wantMinis.add('fake-x');")
+    pg.evaluate("openTarget('internet-quad9')")
+    pg.wait_for_function("S.det && S.id === 'internet-quad9'")
+    r = pg.evaluate("[__disc > 0, wantMinis.size]")
+    check("route: the card observers are stopped and nothing is left wanted", r == [True, 0], r)
+    pg.evaluate("location.hash = '#/'")
+    pg.wait_for_function("!S.id && document.querySelector('[data-view]')")
+
+    # e. the table: a new order starts at the top; a refresh keeps the place
+    pg.click("[data-view=table]")
+    pg.wait_for_selector("#tw")
+    pg.evaluate("document.querySelector('#tw').scrollTop = 400")
+    pg.wait_for_timeout(100)
+    pg.evaluate("loadBoard()")
+    pg.wait_for_timeout(800)
+    kept = pg.evaluate("document.querySelector('#tw').scrollTop")
+    check("table: a refresh keeps the place", abs(kept - 400) < 3, kept)
+    pg.evaluate("S.tshown = 600")
+    pg.click("[data-sortk=name]")
+    pg.wait_for_timeout(300)
+    r = pg.evaluate("[document.querySelector('#tw').scrollTop, S.tshown <= 150]")
+    check("table: a new order starts at the top, with the first rows only", r == [0, True], r)
+
+    check("no page errors", not errors, errors)
+    b.close()
+
+
 # ---------- the targets page: its own server on a temporary targets.ini, with a password ----------
 import argparse  # noqa: E402
 import json  # noqa: E402
