@@ -42,7 +42,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -2371,9 +2371,11 @@ def login_key(ip):
     return str(ipaddress.ip_network(f"{a}/64", strict=False)) if a.version == 6 else str(a)
 
 
-def login_block(n):
-    """Seconds a sign-in is refused after the n-th wrong password: one for the first five, then doubling to 30."""
-    return min(30, 2 ** max(0, n - 5))
+def login_block(n, flat=False):
+    """Seconds a sign-in is refused after the n-th wrong password: one for the first five, then doubling to 30.
+    flat: a private-network peer that is no trusted proxy (a Docker-bridge proxy puts every user behind one such
+    address): one second, so one household is not locked out by the others' typos."""
+    return 1 if flat else min(30, 2 ** max(0, n - 5))
 
 
 def trusted(ip, nets=None):
@@ -2453,25 +2455,42 @@ CSP = ("default-src 'self'; script-src %SCRIPTS%; style-src 'self' 'unsafe-inlin
        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
+VIEWER_SLOTS = threading.BoundedSemaphore(96)   # what viewers (and anything that is not an agent) may use
+PER_PEER = 32                                   # connections one address may hold, except a trusted proxy's
+PEER_COUNT, PEER_LOCK = Counter(), threading.Lock()
+
+
 class Server(ThreadingHTTPServer):
     """A thread per request, but a bounded number: a request past the limit is closed at once, not queued for ever."""
     request_queue_size = 64
     slots = threading.BoundedSemaphore(128)
 
     def process_request(self, request, address):
-        if not self.slots.acquire(blocking=False):
-            return self.shutdown_request(request)
+        ip = address[0]
+        with PEER_LOCK:
+            if not trusted(ip) and PEER_COUNT[ip] >= PER_PEER:
+                return self.shutdown_request(request)
+            if not self.slots.acquire(blocking=False):
+                return self.shutdown_request(request)
+            PEER_COUNT[ip] += 1
         try:
             super().process_request(request, address)
         except BaseException:
-            self.slots.release()
+            self.release(ip)
             raise
 
     def process_request_thread(self, request, address):
         try:
             super().process_request_thread(request, address)
         finally:
+            self.release(address[0])
+
+    def release(self, ip):
+        with PEER_LOCK:
             self.slots.release()
+            PEER_COUNT[ip] -= 1
+            if not PEER_COUNT[ip]:
+                del PEER_COUNT[ip]
 
 
 BODY_LIMIT = {"/login": 4096, "/api/targets": 65536, "/api/sites": 65536, "/api/update": 4096}   # bytes; a push: MAX_PUSH
@@ -2526,6 +2545,25 @@ class Handler(BaseHTTPRequestHandler):
         return (a.is_loopback or a.is_private or trusted(ip)) and self.headers.get("X-Forwarded-Proto") == "https"
 
     def do_GET(self):
+        self.admitted(self.answer_get)
+
+    def admitted(self, fn):
+        """Viewers share VIEWER_SLOTS; /livez and any request with an agent's token always get a thread."""
+        path = urlparse(self.path).path
+        if path == "/livez" or (path.startswith("/api/agent/") and self.agent()):
+            return fn()
+        if not VIEWER_SLOTS.acquire(blocking=False):
+            return self.refuse(503, b'{"error":"busy, try again"}', self.content_length())
+        try:
+            fn()
+        finally:
+            VIEWER_SLOTS.release()
+
+    def content_length(self):
+        length = self.headers.get("Content-Length") or ""
+        return int(length) if length.isdigit() else 0
+
+    def answer_get(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         now = int(time.time())
@@ -2594,6 +2632,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(500, b'{"error":"server error"}', "application/json")
 
     def do_POST(self):
+        self.admitted(self.answer_post)
+
+    def answer_post(self):
         try:
             self.post()
         except OSError:
@@ -2634,7 +2675,9 @@ class Handler(BaseHTTPRequestHandler):
                 if right:
                     LOGIN_FAIL.pop(key, None)
                 elif not busy:
-                    LOGIN_FAIL[key] = (fails + 1, time.time() + login_block(fails + 1))
+                    peer = ipaddress.ip_address(self.client_address[0])
+                    flat = peer.is_private and not trusted(self.client_address[0])
+                    LOGIN_FAIL[key] = (fails + 1, time.time() + login_block(fails + 1, flat))
                     LOGIN_FAIL.move_to_end(key)
                     while len(LOGIN_FAIL) > LOGIN_ADDRESSES:
                         LOGIN_FAIL.popitem(last=False)

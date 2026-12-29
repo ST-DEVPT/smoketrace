@@ -670,7 +670,7 @@ def test_agent_push_end_to_end():
             got = call(url + "/api/agent/targets")
             assert [t["id"] for t in got["targets"]] == ["t"] and got["pings"] == st.PINGS   # not office's "u"
             assert got["targets"][0] == {"id": "t", "host": "10.0.0.9", "probe": "icmp", "port": None, "lookup": None}
-            now = int(time.time())
+            now = int(time.time()) // st.STEP * st.STEP     # aligned: a round at a step's start
             call(url + "/api/agent/push", {"ts": now, "pings": {"t": [5.0] * 20},
                                            "traces": {"t": [{"ttl": 1, "ip": "10.0.0.9", "loss": 0, "avg": 5.0}]}})
             ov = call(url + "/api/overview?src=porto")
@@ -949,6 +949,64 @@ def test_the_server_bounds_its_threads():
             st.Handler.timeout = saved
             srv.shutdown()
             srv.server_close()
+
+
+def test_agents_are_not_starved_by_viewers():
+    """With the viewers' slots full, viewers get a 503, while a push with an agent's token and /livez still get in."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved, held = st.VIEWER_SLOTS, threading.BoundedSemaphore(1)
+        st.VIEWER_SLOTS = held
+        held.acquire()
+        try:
+            expect_http(503, lambda: call(url + "/api/overview"))
+            assert call(url + "/livez") == "ok"
+            now = int(time.time()) // st.STEP * st.STEP
+            assert call(url + "/api/agent/push", {"ts": now, "pings": {"t": [5.0] * 20}}) == {"ok": True}
+        finally:
+            st.VIEWER_SLOTS = saved
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_one_address_holds_only_so_many_connections():
+    """Past PER_PEER connections from one untrusted address the next is closed at once; a trusted proxy is exempt."""
+    saved = st.PER_PEER, st.TRUSTED_NETS
+    srv = st.Server(("127.0.0.1", 0), st.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    st.PER_PEER, st.TRUSTED_NETS = 2, ()
+    held = []
+    try:
+        held = [socket.create_connection(srv.server_address) for _ in range(2)]
+        time.sleep(0.2)
+        third = socket.create_connection(srv.server_address)
+        third.settimeout(2)
+        assert third.recv(1) == b""                              # closed without a thread
+        third.close()
+        st.TRUSTED_NETS = (st.ipaddress.ip_network("127.0.0.1/32"),)   # a trusted proxy is not counted
+        more = socket.create_connection(srv.server_address)
+        more.sendall(b"GET /livez HTTP/1.0\r\n\r\n")
+        more.settimeout(2)
+        data = b""
+        while chunk := more.recv(4096):                       # HTTP/1.0: the answer ends with the close
+            data += chunk
+        assert data.endswith(b"\r\n\r\nok"), data[:200]
+        more.close()
+    finally:
+        for s in held:
+            s.close()
+        st.PER_PEER, st.TRUSTED_NETS = saved
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_private_proxy_that_is_not_trusted_is_not_locked_out_for_long():
+    """Every user behind a Docker-bridge proxy shares its address: a wrong password there costs one second, not 30."""
+    assert st.login_block(10, flat=True) == 1 and st.login_block(10) == 30
+    import email.message
+    import types
+    h = email.message.Message()
+    assert st.ipaddress.ip_address("172.17.0.1").is_private and not st.trusted("172.17.0.1")
 
 
 def test_csp_allows_only_the_inline_scripts_sent():
