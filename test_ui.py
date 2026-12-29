@@ -15,6 +15,7 @@ import sys
 from playwright.sync_api import sync_playwright
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8099"
+HM_HEAD, HM_ROW = 30, 22      # the heatmap's header height and row height, as the page draws them
 SLOW = """
 window.__slow = [];   // [substring, ms]: answers for matching URLs arrive late
 const realFetch = window.fetch;
@@ -347,6 +348,111 @@ with sync_playwright() as p:
     check("table: a new order starts at the top, with the first rows only", r == [0, True], r)
 
     check("no page errors", not errors, errors)
+    b.close()
+
+
+# ---------- a phone (3): a finger scrubs and still scrolls, the readout stays on screen, a tap shows before it opens ----------
+import time  # noqa: E402
+
+PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, "device_scale_factor": 2}
+
+
+def touch(cdp, pts, kind="touchStart"):
+    cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": pts})
+
+
+def drag(cdp, x0, y0, x1, y1, steps=14):
+    touch(cdp, [{"x": x0, "y": y0}])
+    for i in range(1, steps + 1):
+        touch(cdp, [{"x": x0 + (x1 - x0) * i / steps, "y": y0 + (y1 - y0) * i / steps}], "touchMove")
+        time.sleep(0.02)
+    touch(cdp, [], "touchEnd")
+
+
+def tap(cdp, x, y):
+    touch(cdp, [{"x": x, "y": y}])
+    touch(cdp, [], "touchEnd")
+    time.sleep(0.35)
+
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    errors = []
+    for theme in ("dark", "light"):
+        ctx = b.new_context(**PHONE, bypass_csp=True)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.add_init_script(f"localStorage.setItem('lang','en');localStorage.setItem('theme','{theme}');localStorage.setItem('view','heat');localStorage.setItem('src','local')")
+        # no sideways scroll, anywhere
+        for where, ready in (("/#/", "#hm"), ("/#/t/internet-cloudflare-dns", "#chart"), ("/#/targets", "table.tlist"), ("/#/sites", "table.slist")):
+            pg.goto(URL + where)
+            pg.wait_for_selector(ready)
+            pg.wait_for_timeout(400)
+            r = pg.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+            check(f"phone {theme}: no sideways scroll on {where}", r[0] <= r[1], r)
+
+        # the target's chart: scrub across, keep the readout on screen, scroll the page with a finger
+        pg.goto(URL + "/#/t/internet-cloudflare-dns")
+        pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#chart')")
+        pg.wait_for_timeout(300)
+        check(f"phone {theme}: the chart keeps vertical scroll and pinch zoom", pg.evaluate("getComputedStyle(document.querySelector('#chart')).touchAction") == "pan-y pinch-zoom")
+        cdp = ctx.new_cdp_session(pg)
+        pg.evaluate("document.querySelector('#chart').scrollIntoView({block: 'center'})")
+        pg.wait_for_timeout(150)
+        rc = pg.evaluate("(() => { const r = document.querySelector('#chart').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
+        x0, y0, x1, _ = rc
+        before = pg.evaluate("[S.hover, window.scrollY]")
+        drag(cdp, x0 + 60, y0 + 120, x1 - 6, y0 + 120)
+        pg.wait_for_timeout(150)
+        r = pg.evaluate("[S.hover !== null, window.scrollY, !document.querySelector('#tip').hidden]")
+        check(f"phone {theme}: a sideways drag scrubs the chart and does not scroll the page", r[0] and r[1] == before[1] and r[2], [before, r])
+        tb = pg.evaluate("(() => { const r = document.querySelector('#tip').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight]; })()")
+        check(f"phone {theme}: the readout is inside the screen at the right edge", tb[0] >= 0 and tb[2] <= 390 and tb[1] >= 0 and tb[3] <= 844, tb)
+        drag(cdp, x1 - 8, y0 + 120, x0 + 2, y0 + 120)
+        pg.wait_for_timeout(150)
+        tb = pg.evaluate("(() => { const r = document.querySelector('#tip').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
+        check(f"phone {theme}: the readout is inside the screen at the left edge", tb[0] >= 0 and tb[2] <= 390, tb)
+        touch(cdp, [{"x": x0 + 150, "y": y0 + 200}])
+        touch(cdp, [{"x": x0 + 200, "y": y0 + 200}], "touchMove")
+        tb = pg.evaluate("(() => { const r = document.querySelector('#tip').getBoundingClientRect(); return [r.bottom]; })()")[0]
+        check(f"phone {theme}: while a finger is down the readout sits above it", tb <= y0 + 200, [tb, y0 + 200])
+        touch(cdp, [], "touchEnd")
+        drag(cdp, x0 + 100, y0 + 300, x0 + 100, y0 + 100)
+        pg.wait_for_timeout(300)
+        pg.wait_for_timeout(1200)                      # the fling after a finger lifts: a tap during it does not click
+        check(f"phone {theme}: a finger moving up scrolls the page", pg.evaluate("window.scrollY") > 50, pg.evaluate("window.scrollY"))
+        pg.evaluate("window.scrollTo(0, 0)")
+
+        # the route line: a station stays round when the row is taller than its standard height
+        pg.evaluate("(() => { const s = document.createElement('style'); s.textContent = 'table.hops tbody td { height: 90px !important; }'; document.head.append(s); })()")
+        pg.wait_for_timeout(150)
+        r = pg.evaluate("""(() => { const cs = [...document.querySelectorAll('table.hops td.rm circle')].map(c => c.getBoundingClientRect());
+          return [cs.length, cs.every(c => c.width > 0 && Math.abs(c.width - c.height) < 0.6)]; })()""")
+        check(f"phone {theme}: route stations stay round on a taller row", r[0] > 0 and r[1], r)
+
+        # the overview heatmap, in a page of its own (a fling from the chart above would swallow a tap): the first tap shows the readout and does not open; the second opens the target
+        ctx.close()
+        ctx = b.new_context(**PHONE, bypass_csp=True)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.add_init_script(f"localStorage.setItem('lang','en');localStorage.setItem('theme','{theme}');localStorage.setItem('view','heat');localStorage.setItem('src','local')")
+        cdp = ctx.new_cdp_session(pg)
+        pg.goto(URL + "/#/")
+        pg.wait_for_function("S.b && document.querySelector('#hm')")
+        pg.wait_for_timeout(300)
+        pg.evaluate("document.querySelector('#hm').scrollIntoView({block: 'center'})")
+        pg.wait_for_timeout(1200)
+        k = pg.evaluate("HROWS.findIndex(r => r.x)")
+        cv = pg.evaluate("(() => { const r = document.querySelector('#hm').getBoundingClientRect(), sc = document.querySelector('#hmScroll'); return [r.left, r.top, sc.scrollTop]; })()")
+        ty = cv[1] + HM_HEAD + k * HM_ROW - cv[2] + 9
+        tap(cdp, cv[0] + 200, ty)
+        r = pg.evaluate("[location.hash, !document.querySelector('#tip').hidden]")
+        check(f"phone {theme}: a first tap on the heatmap shows the readout and does not open", r == ["#/", True], r)
+        tap(cdp, cv[0] + 200, ty)
+        pg.wait_for_timeout(300)
+        check(f"phone {theme}: a second tap on the same cell opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+        ctx.close()
+    check("no page errors on the phone", not errors, errors)
     b.close()
 
 

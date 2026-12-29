@@ -186,6 +186,7 @@ select { padding: 3px 6px; border: 1px solid var(--line-2); border-radius: 5px; 
 .hmbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; font-size: 12.5px; color: var(--ink-3); }
 .hm-scroll { position: relative; overflow-y: auto; overflow-x: hidden; }
 .hm-scroll canvas { position: sticky; top: 0; display: block; width: 100%; cursor: pointer; }
+#hm, #chart { touch-action: pan-y pinch-zoom; }     /* a finger scrubs across; it still scrolls the page up and down, and pinches */
 .legend { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ink-2); }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--c); }
@@ -826,6 +827,7 @@ function setFilters(fn) {
 const csv = v => new Set((v || "").split(",").filter(Boolean));
 function route() {
   const { path, p } = readHash();
+  hmArmed = null;
   tableObs?.disconnect(); cardObs?.disconnect(); clearTimeout(miniTimer); wantMinis.clear();   // nothing from the page just left runs on
   const m = path.match(/^\/t\/([^/]+)$/);
   document.body.classList.remove("drawer");
@@ -1387,9 +1389,13 @@ function heatHit(e) {
   return { row, cell };
 }
 function placeTip(e) {
-  const tip = $("#tip"), w = tip.offsetWidth, h = tip.offsetHeight;
-  tip.style.left = (e.clientX + 16 + w > innerWidth ? e.clientX - 16 - w : e.clientX + 16) + "px";
-  tip.style.top = Math.min(innerHeight - h - 8, e.clientY + 14) + "px";
+  const tip = $("#tip");
+  tip.style.left = tip.style.top = "0";                  // measure at the corner, not where the last tip was
+  const w = tip.offsetWidth, h = tip.offsetHeight, vw = document.documentElement.clientWidth;
+  const x = e.clientX + 16 + w > vw ? e.clientX - 16 - w : e.clientX + 16;
+  const y = e.pointerType === "touch" ? e.clientY - h - 24 : e.clientY + 14;     // a finger hides what is under it: above it
+  tip.style.left = Math.max(8, Math.min(x, vw - w - 8)) + "px";
+  tip.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + "px";
 }
 function heatTip(e, hit) {
   const tip = $("#tip");
@@ -1895,8 +1901,8 @@ function traceBlock(tr, main) {
   const parts = [nc && t("hopsChanged", nc), na && t("nNew", na), nr && t("nGone", nr), nu && t("nSilent", nu), asMoved && t("asChanged")].filter(Boolean);
   const sum = !prev ? t("noPrev") : (parts.length ? parts.join(" · ") : t("sameHops")) + (dDest != null ? ` · ${t("dest")} ${dDest >= 0 ? "+" : "−"}${ms(Math.abs(dDest))}${NB}ms` : "");
   const maxAvg = Math.max(1, ...cur.hops.map(h => h.avg || 0));
-  const named = [...cur.hops, ...(prev?.hops || [])].some(h => h.ip && (tr.ptr_names || {})[h.ip]);     // taller rows
-  const lines = routeLines(rows, cur, prev, named ? 60 : 46);
+  const named = [...cur.hops, ...(prev?.hops || [])].some(h => h.ip && (tr.ptr_names || {})[h.ip]);     // a taller row, from the CSS
+  const lines = routeLines(rows, cur, prev);
   const differs = prev && rows.some(r => r.state && r.state !== "same" && r.state !== "unknown");   // else "before" repeats "now"
   const body = rows.map(r => {
     const c = r.cur, p = r.prev, dv = c?.avg != null && p?.avg != null ? c.avg - p.avg : null;
@@ -1918,7 +1924,8 @@ function traceBlock(tr, main) {
 // One cell per hop: the current route's line and, when it differs, the previous route's line beside it. Where
 // both pass through the same router they run as one; where they part they run side by side; a station marks
 // each hop (hollow when silent, red where real loss starts). Rows are a fixed height, so the cells join up.
-function routeLines(rows, cur, prev, H = 46) {
+// Plain CSS pixels across, the row's own height down (50 % is the middle), so a station stays round at any row height.
+function routeLines(rows, cur, prev) {
   const W = 46, MID = 23, A = 15, B = 31;
   const cc = `var(${routeVar(cur.route)})`, pc = prev ? `var(${routeVar(prev.route)})` : cc;
   const merged = r => !prev || r.state === "same" || r.state === "unknown";
@@ -1927,18 +1934,18 @@ function routeLines(rows, cur, prev, H = 46) {
     const x = xs[i][k];
     if (x == null) return "";
     const up = i > 0 && xs[i - 1][k] != null ? (xs[i - 1][k] + x) / 2 : null, down = i < rows.length - 1 && xs[i + 1][k] != null ? (xs[i + 1][k] + x) / 2 : null;
-    return (up != null ? `<path d="M${up} 0L${x} ${H / 2}"/>` : "") + (down != null ? `<path d="M${x} ${H / 2}L${down} ${H}"/>` : "");
+    return (up != null ? `<line x1="${up}" y1="0" x2="${x}" y2="50%"/>` : "") + (down != null ? `<line x1="${x}" y1="50%" x2="${down}" y2="100%"/>` : "");
   };
   return rows.map((r, i) => {
     const st = (x, h, col) => {
       if (x == null || !h) return "";
       const last = i === rows.length - 1 || (h === r.cur && !rows.slice(i + 1).some(q => q.cur));
-      if (!h.ip) return `<circle cx="${x}" cy="${H / 2}" r="2.5" fill="var(--bg)" stroke="var(--ink-3)" stroke-width="1.2"/>`;
+      if (!h.ip) return `<circle cx="${x}" cy="50%" r="2.5" fill="var(--bg)" stroke="var(--ink-3)" stroke-width="1.2"/>`;
       const origin = h === r.cur && cur.origin === h.ttl;
-      return `<circle cx="${x}" cy="${H / 2}" r="${last ? 5.5 : 4}" fill="${origin ? "var(--down)" : "var(--bg)"}" stroke="${origin ? "var(--down)" : col}" stroke-width="2"/>`;
+      return `<circle cx="${x}" cy="50%" r="${last ? 5.5 : 4}" fill="${origin ? "var(--down)" : "var(--bg)"}" stroke="${origin ? "var(--down)" : col}" stroke-width="2"/>`;
     };
     const sameStation = xs[i].now != null && xs[i].now === xs[i].was;
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    return `<svg aria-hidden="true">
       <g fill="none" stroke-width="3" stroke-linecap="round"><g stroke="${pc}">${seg("was", i)}</g><g stroke="${cc}">${seg("now", i)}</g></g>
       ${sameStation ? "" : st(xs[i].was, r.prev, pc)}${st(xs[i].now, r.cur, cc)}</svg>`;
   });
@@ -2043,7 +2050,8 @@ document.addEventListener("input", e => {
 document.addEventListener("change", e => { if (e.target.id === "sort") { listTop(); S.sort = e.target.value; store.set("sort", S.sort); renderDash(); } });
 document.addEventListener("scroll", e => { if (e.target.id === "hmScroll") { S.hm = null; $("#tip").hidden = true; drawHeat(); } }, true);
 const view = $("#view");
-view.addEventListener("pointermove", e => {
+let lastPtr = "mouse", hmArmed = null;     // the kind of pointer last used; a heatmap cell a touch has shown once
+function hoverAt(e) {
   if (e.target.id === "hm") {
     const hit = heatHit(e);
     if (hit?.row !== S.hm?.row || hit?.cell !== S.hm?.cell) { S.hm = hit; drawHeat(); }
@@ -2054,8 +2062,17 @@ view.addEventListener("pointermove", e => {
     const x = e.clientX - e.target.getBoundingClientRect().left;
     setHover(x < S.geo.x0 - 4 || x > S.geo.x1 + 4 ? null : nearest(x), e);
   }
+}
+view.addEventListener("pointermove", hoverAt);
+view.addEventListener("pointerdown", e => {
+  lastPtr = e.pointerType;
+  if (e.pointerType !== "touch") return;
+  if (e.target.id === "hm" || e.target.id === "chart") return hoverAt(e);    // the readout is there at first touch
+  $("#tip").hidden = true;                                 // a touch elsewhere clears it
+  if (S.hm) { S.hm = null; drawHeat(); }
 });
 view.addEventListener("pointerout", e => {
+  if (e.pointerType === "touch") return;                  // the browser cancels a touch that starts a vertical scroll: the readout stays
   if (e.target.id === "hm") { S.hm = null; $("#tip").hidden = true; drawHeat(); }
   if (e.target.id === "chart") setHover(null);
 });
@@ -2065,6 +2082,9 @@ view.addEventListener("click", e => {
     if (!hit) return;
     const r = HROWS[hit.row];
     if (r.g != null) { S.shut.has(r.g) ? S.shut.delete(r.g) : S.shut.add(r.g); buildHeat(shownList()); sizeHeat(); drawHeat(); return; }
+    const key = `${hit.row}:${hit.cell}`;      // on touch the first tap shows the readout; the second opens the target
+    if (lastPtr === "touch" && hmArmed !== key) { hmArmed = key; return; }
+    hmArmed = null;
     $("#tip").hidden = true;
     openTarget(r.x.id, hit.cell != null ? S.b.start + (hit.cell + 1) * S.b.width - 1 : null);
   }
