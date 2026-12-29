@@ -1,21 +1,31 @@
 # smoketrace agent: probes the server's targets from another site. It has no config of its own: the server tells it
 # what to probe, how often and how many pings.
 #
+# Create a file named .env next to this one, with the token this site has in the server's AGENTS:
+#   TOKEN=paste-this-site-s-token
+# Optional, in .env too: TZ=Europe/Lisbon (the time zone for the logs; UTC if unset).
+#
 #   1. On the server, add this site to AGENTS:   AGENTS: porto=<token>      (token: openssl rand -hex 24)
-#   2. Here, put the same token in TOKEN below and the server's address in SERVER.
+#   2. Here, create .env with the same token as TOKEN, and put the server's address in SERVER below.
 #   3. docker compose -f docker-compose.agent.yml up -d
 #
 # The site shows up under "Seen from" on the page after its first round (5 minutes).
 
 services:
   smoketrace-agent:
-    image: ghcr.io/st-devpt/smoketrace:latest      # keep it on the same version as the server
+    image: ghcr.io/st-devpt/smoketrace:latest      # keep it on the same version as the server (or pin 0.18)
     container_name: smoketrace-agent
     restart: unless-stopped
     network_mode: host
+    pids_limit: 512               # an agent sends no alerts, so it needs fewer threads than a server
+    # mem_limit: 1g               # measured: 288 rounds held as Python objects take 420 MB at 139 traces of
+    #                             # 15 hops, 1.3 GB at 555 traces. A lower limit kills the agent in a long
+    #                             # outage. Use 2g at TRACE_PARALLEL=64.
+    logging:
+      options: {max-size: 10m, max-file: "3"}
     environment:
-      TZ: Europe/Lisbon
-      TOKEN: paste-this-site-s-token     # the token after this site's name in the server's AGENTS
+      TZ: ${TZ:-UTC}              # the time zone for the logs (set it in .env, e.g. TZ=Europe/Lisbon)
+      TOKEN: ${TOKEN:?put TOKEN in a file named .env next to this one}   # this site's token from the server's AGENTS
 
       # How the rounds reach the server, one of two ways:
       # a) this site sends them (it only needs to reach the server; nothing to open here):
@@ -25,9 +35,8 @@ services:
       # LISTEN: 0.0.0.0:8100
 
       # TRACE_PARALLEL: "16"     # traceroutes at once (1-64)
-      # ASN: "0"                 # no AS lookups on hops, and this site does not look up its public address
-    logging:
-      options: {max-size: 10m, max-file: "3"}
+      # ASN: "0"                 # no AS lookups on hops, and this site does not look up its public address; the server
+      #                          # still records the address its push comes from
     read_only: true
     cap_drop: [ALL]
     cap_add: [NET_RAW]

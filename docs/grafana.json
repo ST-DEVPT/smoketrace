@@ -23,24 +23,24 @@
     {
       "type": "stat", "title": "Targets down", "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"expr": "count(smoketrace_status{source=~\"$source\", group=~\"$group\", name=~\"$target\"} == 3) or vector(0)"}],
+      "targets": [{"expr": "sum(smoketrace_status{source=~\"$source\", group=~\"$group\", name=~\"$target\"} == bool 3)"}],
       "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}}
     },
     {
       "type": "stat", "title": "Warning or critical", "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"expr": "count(smoketrace_status{source=~\"$source\", group=~\"$group\", name=~\"$target\"} == 1 or smoketrace_status{source=~\"$source\", group=~\"$group\", name=~\"$target\"} == 2) or vector(0)"}],
+      "targets": [{"expr": "sum(smoketrace_status{source=~\"$source\", group=~\"$group\", name=~\"$target\"} == bool 1) + sum(smoketrace_status{source=~\"$source\", group=~\"$group\", name=~\"$target\"} == bool 2)"}],
       "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}]}}}
     },
     {
       "type": "stat", "title": "Route changes, last 24 h", "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"expr": "sum(smoketrace_route_changes_24h{source=~\"$source\", group=~\"$group\", name=~\"$target\"}) or vector(0)"}]
+      "targets": [{"expr": "sum(smoketrace_route_changes_24h{source=~\"$source\", group=~\"$group\", name=~\"$target\"})"}]
     },
     {
       "type": "stat", "title": "Worst loss now", "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"expr": "max(smoketrace_loss_ratio{source=~\"$source\", group=~\"$group\", name=~\"$target\"})"}],
+      "targets": [{"expr": "max(smoketrace_loss_ratio{source=~\"$source\", group=~\"$group\", name=~\"$target\"} and on(target, source) (smoketrace_status{source=~\"$source\", group=~\"$group\", name=~\"$target\"} < 4))"}],
       "fieldConfig": {"defaults": {"unit": "percentunit", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 0.05}, {"color": "red", "value": 0.2}]}}}
     },
     {

@@ -1,0 +1,47 @@
+# smoketrace server on Docker's bridge network, for a try-out on a computer that is not a Linux server.
+#
+# Read these limits first. They are the reason this file is not the default:
+# - Traceroutes do not behave the same here. On a Linux host, hop 1 is Docker's gateway (172.x), then your router.
+# - Docker Desktop (Windows, macOS): hop 1 is Docker's own bridge, never your router. Its user-space NAT may not pass
+#   the replies a traceroute needs, so hops can stay silent or the trace can jump straight to the target. Route
+#   changes and "loss starts at hop N" cannot be trusted there. This is not tested on Windows or macOS yet.
+# - IPv6 is usually absent inside the bridge.
+# - Host networking in recent Docker Desktop is opt-in and only passes TCP and UDP, so it does not fix traceroutes.
+# For real traceroutes, run docker-compose.yml on a Linux host.
+#
+# What works: the page, history, alerts, TCP and DNS probes, and push agents, once they can reach this page on your
+# network (change the ports line below). Ping works too, with the extra latency of the virtual machine.
+#
+#   Before the first start, create a file named .env next to this one, with a password for the page:
+#   PASSWORD=a-long-password-for-the-page
+#
+#   curl -O https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/docker-compose.bridge.yml
+#   (create .env, as above)
+#   docker compose -f docker-compose.bridge.yml up -d
+#
+# Then open http://127.0.0.1:8099 on this computer. The data lives in a named volume (SQLite's WAL file is not safe on
+# a folder shared with Windows or macOS), so back it up with docker volume commands, not by copying a folder.
+
+services:
+  smoketrace:
+    image: ghcr.io/st-devpt/smoketrace:latest      # or pin a version: ghcr.io/st-devpt/smoketrace:0.18
+    container_name: smoketrace
+    restart: unless-stopped
+    # this computer only. For push agents and viewers on your network, use "8099:8099" instead.
+    ports: ["127.0.0.1:8099:8099"]
+    volumes: ["smoketrace:/data"]
+    pids_limit: 2048
+    environment:
+      TZ: ${TZ:-UTC}
+      NAME: home
+      PASSWORD: ${PASSWORD:?put PASSWORD in a file named .env next to this one}
+      # BIND is left at the image's 0.0.0.0 on purpose: inside a bridge the server must listen on all of its
+      # addresses, or the published port cannot reach it.
+    logging: {options: {max-size: 10m, max-file: "3"}}
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]            # fping and mtr need raw ICMP, nothing else
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  smoketrace:

@@ -109,17 +109,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq fping mtr-tiny rrdtool
-      - name: One real round against the runner itself (ICMP, TCP, DNS)
+      - name: One real round against the runner itself (ICMP, TCP, DNS, and IPv6 loopback for ICMP and TCP)
         run: |
+          ip -6 addr show dev lo | grep -q ::1 || { echo "this runner has no IPv6 loopback"; exit 1; }
           python3 -m http.server 8081 --bind 127.0.0.1 > /dev/null 2>&1 &
+          python3 -m http.server 8082 --bind ::1 > /dev/null 2>&1 &
           sleep 1
           sudo python3 - <<'EOF'
           import json, os, tempfile, time
           import smoketrace as st
           db = os.path.join(tempfile.mkdtemp(), "t.db")
           st.init_db(db, "ci")
+          # DNS stays IPv4: the runner's only resolver listens on 127.0.0.53
           targets = [st.make_target("lo", "LAN", "lo", "127.0.0.1"),
+                     st.make_target("lo6", "LAN", "lo6", "::1"),
                      st.make_target("web", "LAN", "web", "127.0.0.1", probe="tcp", port=8081),
+                     st.make_target("web6", "LAN", "web6", "::1", probe="tcp", port=8082),
                      st.make_target("dns", "LAN", "dns", "127.0.0.53", probe="dns", lookup="github.com")]
           ts = int(time.time()) // st.STEP * st.STEP
           st.store(db, *st.round_rows("ci", ts, *st.probe_round(targets, ts, st.real_ping, st.mtr)), ts)
@@ -163,9 +168,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - run: docker build -t smoketrace:test .
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+      # the cache is for this job only: the published image is built without it, so its apk layer is never stale
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+        with:
+          context: .
+          load: true
+          tags: smoketrace:test
+          cache-from: type=gha,scope=test
+          cache-to: type=gha,scope=test,mode=max,ignore-error=true
+      # a known vulnerability with a fix fails the job; one without a fix does not. A new CVE can make an
+      # unrelated push red: set exit-code to "0" if that is unwanted
+      - name: Known vulnerabilities with a fix (HIGH and CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: smoketrace:test
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # the image's Python must have scrypt, which the sign-in hashing needs; this fails early if a build lacks it
+      - name: The image's Python has hashlib.scrypt
+        run: docker run --rm --entrypoint python smoketrace:test -c "import hashlib; hashlib.scrypt(b'x', salt=b'y', n=2, r=1, p=1); print('scrypt ok')"
       - name: Start a server and an agent
         run: |
+          # no PASSWORD on these lines: the checks below read the API without signing in (sign-in is in the unit tests)
           # root-owned like the one compose creates: root in the container has no CAP_DAC_OVERRIDE
           sudo mkdir -p data/smokeping
           sudo tee data/smokeping/config <<'EOF'
@@ -225,14 +251,41 @@ jobs:
             --security-opt no-new-privileges:true -e LISTEN=127.0.0.1:8100 -e TOKEN=pull-secret-0123456789 smoketrace:test
           for i in $(seq 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' puller)" = healthy ] && exit 0; sleep 2; done
           docker inspect -f '{{json .State.Health}}' puller; docker logs puller; exit 1
+      - name: SIGTERM stops the server and the agent within 10 s, with exit code 0
+        run: |
+          for c in server agent; do
+            start=$(date +%s)
+            docker stop -t 10 "$c" > /dev/null
+            took=$(( $(date +%s) - start ))
+            code=$(docker inspect -f '{{.State.ExitCode}}' "$c")
+            echo "$c: stopped in ${took} s, exit code ${code}"
+            test "$took" -le 10 && test "$code" = 0 || { docker logs "$c"; exit 1; }
+          done
       - if: always()
         run: docker logs server; docker logs agent
+
+  compose:
+    # every compose file parses with dummy values, and the server file refuses to start without its PASSWORD
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: The compose files parse, and the server refuses to start without PASSWORD
+        run: |
+          export PASSWORD=dummy-password DB_PASSWORD=dummy-db-password TOKEN=dummy-token
+          for f in docker-compose.yml docker-compose.mariadb.yml docker-compose.agent.yml docker-compose.bridge.yml; do
+            docker compose -f "$f" config -q
+          done
+          if env -u PASSWORD docker compose -f docker-compose.yml config -q 2>/dev/null; then
+            echo "docker-compose.yml starts without PASSWORD"; exit 1
+          fi
 
   image:
     needs: [container]
     # images are only published from main (latest) and version tags
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
+    env:
+      DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}   # empty on forks and until the secrets are set: the mirror is skipped
     permissions:
       contents: read
       packages: write
@@ -265,6 +318,20 @@ jobs:
           # a software bill of materials and build provenance travel with the image
           sbom: true
           provenance: mode=max
+      # copies what was just pushed to GHCR, so nothing is built twice; Docker Hub being down must not stop a release
+      - if: env.DH_USER != ''
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Copy the image to Docker Hub
+        if: env.DH_USER != ''
+        continue-on-error: true
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          for t in $TAGS; do docker buildx imagetools create -t "docker.io/$DH_USER/smoketrace:${t##*:}" "$t"; done
 
   release:
     needs: [image]

@@ -5,10 +5,18 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /opt/smoketrace/smoketrace.py --targets /var/lib/smoketrace/targets.ini --db /var/lib/smoketrace/smoketrace.db --bind 0.0.0.0 --port 8099
+# The settings are Environment= lines, not flags: a flag would silently beat them. Change one here, or with
+# `sudo systemctl edit smoketrace` (add the line under [Service], then daemon-reload and restart).
+Environment=TARGETS=/var/lib/smoketrace/targets.ini
+Environment=DB=/var/lib/smoketrace/smoketrace.db
+Environment=PORT=8099
+# This computer only. To open the page to your network, set Environment=BIND=0.0.0.0, and set a PASSWORD first.
+Environment=BIND=127.0.0.1
+# Secrets go in a file only root reads, one KEY=value per line, e.g. PASSWORD=... (and AGENTS=..., TOKEN=...):
+#   sudo install -m 600 /dev/null /etc/smoketrace.env   then edit it. A missing file is not an error.
+EnvironmentFile=-/etc/smoketrace.env
 # Environment=NAME=home
-# Environment=PASSWORD=change-me
-# Environment=AGENTS=porto=a-long-random-token
+ExecStart=/usr/bin/python3 /opt/smoketrace/smoketrace.py
 # An agent instead: ExecStart=/usr/bin/python3 /opt/smoketrace/smoketrace.py --agent http://server:8099 --token ...
 DynamicUser=yes
 StateDirectory=smoketrace
