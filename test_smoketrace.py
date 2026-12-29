@@ -1,5 +1,6 @@
 """Self-checks for smoketrace (loopback only, no internet). Run: python test_smoketrace.py  (or pytest)."""
 import argparse
+import contextlib
 import json
 import math
 import os
