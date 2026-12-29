@@ -570,7 +570,7 @@ def tcp_ping(t):
     """Time to open a TCP connection, like SmokePing's TCPPing; the name is resolved once, outside the timing."""
     try:
         fam, _, _, _, addr = socket.getaddrinfo(t["host"], t["port"], type=socket.SOCK_STREAM)[0]
-    except OSError:
+    except (OSError, UnicodeError):          # a label over 63 characters is a UnicodeError, not an OSError
         return [None] * PINGS
 
     def connect():
@@ -612,7 +612,10 @@ def real_ping(targets, _ts):
             by_host = fping([t["host"] for t in icmp])
             out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in icmp})
         for tid, f in futs.items():
-            out[tid] = f.result()
+            try:
+                out[tid] = f.result()
+            except Exception as e:      # one bad target leaves a gap for itself; the others keep their numbers
+                log(f"{tid}: probe failed: {e}")
     return out
 
 

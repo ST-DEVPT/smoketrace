@@ -92,6 +92,19 @@ def test_trace_plan():
     assert st.lost({"a": [1.0, None], "b": [1.0, 2.0]}) == {"a"}
 
 
+def test_a_bad_name_blanks_only_its_own_target():
+    st.PINGS = 2
+    try:
+        bad = target("bad", "a..b", probe="tcp", port=9)      # a label of length 0: getaddrinfo raises UnicodeError
+        longlabel = target("long", "a" * 64 + ".example", probe="tcp", port=9)
+        good = target("good", "127.0.0.1", probe="tcp", port=9)
+        got = st.real_ping([bad, longlabel, good], 0)
+        assert got["bad"] == [None, None] and got["long"] == [None, None], got   # no address: all lost, no crash
+        assert got["good"] == [None, None], got            # refused on loopback: the gap is the good target's own
+    finally:
+        st.PINGS = st.DEFAULT_PINGS
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)
