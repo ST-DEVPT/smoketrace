@@ -1073,6 +1073,91 @@ def test_sign_in_and_metrics():
             srv.server_close()
 
 
+def fake_pull_agent(rounds, asks, go=None, sent=False):
+    """A pull-mode agent that keeps `rounds` and answers the ones the server has not acknowledged, 24 at most. It
+    records the ack each request carried; `go` holds its first answer until set; `sent` adds its clock to the answer."""
+    class Agent(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asks.append(body["ack"])
+            if go is not None and len(asks) == 1:
+                go.wait(5)
+            rounds[:] = [r for r in rounds if r["ts"] > body["ack"]]
+            answer = {"rounds": rounds[:24], "ip": None, "version": "0.17.0"}
+            if sent:
+                answer["sent"] = int(time.time())
+            out = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *_):
+            pass
+    return Agent
+
+
+def test_a_pull_agent_is_asked_one_round_at_a_time():
+    """A pull still running for an agent is not joined by the next one: that one returns at once and the agent is
+    asked once."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        asks, go = [], threading.Event()
+        agent_srv, agent_url = serve(fake_pull_agent([], asks, go))
+        agent = {"token": TOKEN, "url": agent_url}
+        try:
+            first = threading.Thread(target=st.pull_agent, args=(db, "office", agent))
+            first.start()
+            for _ in range(500):
+                if asks:
+                    break
+                time.sleep(0.01)
+            st.pull_agent(db, "office", agent)           # the first is still waiting for the agent
+            assert len(asks) == 1, asks
+            go.set()
+            first.join(5)
+            assert not first.is_alive() and len(asks) == 1, asks
+        finally:
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_a_database_error_leaves_the_round_for_the_next_pull():
+    """A round that cannot be stored is not acknowledged: the agent sends it again on the next pull."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        ts = int(time.time()) // st.STEP * st.STEP
+        asks, rounds = [], [{"ts": ts, "pings": {"t": [1.0]}, "traces": {}}]
+        agent_srv, agent_url = serve(fake_pull_agent(rounds, asks))
+        agent = {"token": TOKEN, "url": agent_url}
+        real_store, locked = st.store, [True]
+
+        def flaky_store(*a):
+            if locked:
+                locked.pop()
+                raise st.sqlite3.OperationalError("database is locked")
+            return real_store(*a)
+        try:
+            st.store = flaky_store
+            st.pull_agent(db, "office", agent)           # logged, not raised
+            st.store = real_store
+            st.pull_agent(db, "office", agent)
+            assert asks == [0, 0], asks                  # not acknowledged: asked again with the same ack
+            with st.db_open(db) as c:
+                assert c.execute("SELECT COUNT(*) FROM ping WHERE source='office'").fetchone()[0] == 1
+        finally:
+            st.store = real_store
+            st.PULL_ACK.clear()
+            srv.shutdown()
+            srv.server_close()
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
 def test_outbound_never_follows_a_redirect():
     """A redirected POST or token request is an error, never a second request to the place it points at."""
     seen = []

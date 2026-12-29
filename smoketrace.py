@@ -1832,10 +1832,23 @@ def run_listener(listen, token, ping_fn, trace_fn):
 
 
 PULL_ACK = {}
+PULL_LOCKS = {}
 
 
 def pull_agent(path, name, agent):
-    """Ask a pull-mode agent for its rounds (with its targets and our step and pings), store them, acknowledge."""
+    """Pull an agent's rounds, one pull at a time: a pull still running (a slow agent) is not piled on by the next round.
+    A database error is logged; the rounds it did not acknowledge are pulled again next time."""
+    if not PULL_LOCKS.setdefault(name, threading.Lock()).acquire(blocking=False):
+        return
+    try:
+        pull_rounds(path, name, agent)
+    except Exception as e:
+        log(f"pull from {name} failed, its rounds are pulled again next time: {e!r}")
+    finally:
+        PULL_LOCKS[name].release()
+
+
+def pull_rounds(path, name, agent):
     ack = PULL_ACK.get(name, 0)
     for _ in range(AGENT_BACKLOG // PULL_BATCH + 1):
         mine = targets_for(name)
