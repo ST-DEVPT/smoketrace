@@ -1132,15 +1132,16 @@ def route_segments(traces):
     for ts, key in traces:
         if key != last:         # most rounds repeat the last path: only a different one is looked at
             p, last = split_path(key), key
-            if segs and same_path(known[segs[-1]["route"]], p):
+            if segs and same_route(known[segs[-1]["route"]], p):
                 i = segs[-1]["route"]
             else:
-                i = next((k for k, q in enumerate(known) if same_path(q, p)), None)
+                i = next((k for k, q in enumerate(known) if same_route(q, p)), None)
                 if i is None:
                     known.append(p)
                     i = len(known) - 1
                 segs.append({"route": i, "from": ts, "to": ts})
-            known[i] = [a if a is not None else b for a, b in zip(known[i], p)]
+            if fuller(known[i], p):      # a partial trace never overwrites a fuller one of the same route
+                known[i] = p
         segs[-1]["to"] = ts
     for a, b in zip(segs, segs[1:]):
         a["end"] = b["from"]
@@ -1264,8 +1265,12 @@ def clean_hops(hops):
             raise ValueError("bad hop address")
         if asn is not None and not (isinstance(asn, str) and ASN_RE.fullmatch(asn)):
             raise ValueError("bad AS")
+        if ip is not None:
+            ipaddress.ip_address(ip)         # IP_RE lets "....": only a real address (ValueError) may be stored
         out.append({"ttl": _int(h.get("ttl"), 1, 64), "ip": ip, "asn": asn, "loss": _num(h.get("loss"), 0, 100, True),
                     **{k: _num(h.get(k), 0, 60000) for k in ("avg", "best", "wrst", "sd")}})
+    if len({h["ttl"] for h in out}) != len(out):
+        raise ValueError("two hops share a ttl")         # position is the hop's TTL in path_of: a repeat would mix routes
     return out
 
 
@@ -1922,7 +1927,9 @@ def trace_detail(db, src, tid, ts, vs):
             return None
         when, hops = tss[n], hops_at(db, src, tid, tss[n])
         r = segs[seg_at(when)]["route"]
-        return {"ts": when, "hops": hops, "route": r, "label": label(r), "origin": loss_origin(hops)}
+        row = db.execute("SELECT loss FROM ping WHERE source=? AND target=? AND ts=?", (src, tid, when)).fetchone()
+        origin = None if row and row[0] == 0 else loss_origin(hops)     # no ping loss that round: nothing to blame
+        return {"ts": when, "hops": hops, "route": r, "label": label(r), "origin": origin}
 
     cur, prev = side(i), side(j)
     asns = sorted({h.get("asn") for s in (cur, prev) if s for h in s["hops"] if h.get("asn")})
@@ -1960,9 +1967,10 @@ def status_events(points):
     return out
 
 
-def hop_info(db, hops):
-    """The hop to blame: where real loss starts, else the last that answers when the trace ends in silence."""
-    origin = loss_origin(hops)
+def hop_info(db, hops, loss=None):
+    """The hop to blame: where real loss starts, else the last that answers when the trace ends in silence. `loss`:
+    the round's ping loss; with none measured, a trace's own loss (a router that rate-limits ICMP) blames nobody."""
+    origin = loss_origin(hops) if loss != 0 else None
     answered = [h for h in hops if h["ip"]]
     if origin is not None:
         h, why = next(h for h in hops if h["ttl"] == origin), "loss"

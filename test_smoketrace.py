@@ -397,6 +397,43 @@ def test_trace_turns_cover_every_target_when_rounds_skip_steps():
     assert len({t["id"] for t in st.trace_plan(many, ts, turn=0)}) < 555
 
 
+def test_an_outage_or_a_partial_trace_is_not_a_route_change():
+    full, cut = [hop(1, "a"), hop(2, "b"), hop(3, "c")], [hop(1, "a"), hop(2, "b")]
+    segs, known = st.route_segments([(ts, st.path_key(h)) for ts, h in ((0, full), (300, cut), (600, full))])
+    assert len(segs) == 1 and known == [["a", "b", "c"]], (segs, known)       # the silence did not start a route
+    segs, known = st.route_segments([(ts, st.path_key(h)) for ts, h in ((0, [hop(1, "a"), hop(2, "b"), hop(3, None, 100),
+                                                                          hop(4, "d")]), (300, [hop(1, "a"),
+                                                                          hop(2, None, 100), hop(3, "c"), hop(4, "d")]))])
+    assert known == [["a", "b", None, "d"]], known      # two partial traces never mix into a route no trace showed
+    segs, known = st.route_segments([(0, "a,x,,d"), (300, "a,x,y,d"), (600, "a,x,,d")])
+    assert len(segs) == 1 and known == [["a", "x", "y", "d"]], (segs, known)   # the fuller one is kept as the route
+
+
+def test_rate_limited_hops_only_blame_with_ping_loss():
+    assert st.hop_info(None, [hop(1, "a"), hop(2, "b", 80)], loss=0) is None   # 0 % ping loss: nobody to blame
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        r = [hop(1, "a"), hop(2, "b", 80)]          # the destination answers 20 % of its mtr replies
+        st.store(db, [], [("local", "t", ts, json.dumps(r), st.path_key(r)) for ts in (0, 300)], 300)
+        with st.db_open(db) as c:
+            c.execute("INSERT INTO ping (source, target, ts, median, loss, jitter, rtts) VALUES ('local','t',300,10.0,0.0,0.0,'[]')")
+            detail = st.trace_detail(c, "local", "t", None, "round")
+            assert detail["cur"]["origin"] is None and detail["prev"]["origin"] == 2   # no row: as before
+
+
+def test_clean_hops_refuses_fake_addresses_and_repeated_ttls():
+    def h(ttl, ip):
+        return {"ttl": ttl, "ip": ip, "asn": None, "loss": 0}
+    assert st.clean_hops([h(1, "1.1.1.1"), h(2, None)])[1]["ip"] is None
+    for bad in ([h(1, "...."), ], [h(1, "deadbeef")], [h(1, "1.1.1.1.1")], [h(1, "1.1.1.1"), h(1, "2.2.2.2")]):
+        try:
+            st.clean_hops(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+
+
 def test_run_kills_the_whole_group():
     """A probe that times out takes its children with it (mtr's mtr-packet and AS lookup child)."""
     if os.name != "posix":          # process groups and sh: Linux and macOS (CI runs it)
