@@ -13,6 +13,8 @@ import json
 import os
 import sys
 
+sys.stdout.reconfigure(encoding="utf-8")     # labels and texts carry dashes and thin spaces
+
 from playwright.sync_api import sync_playwright
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8099"
@@ -378,11 +380,12 @@ def tap(cdp, x, y):
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
-    errors = []
+    errors, console = [], []
     for theme in ("dark", "light"):
         ctx = b.new_context(**PHONE, bypass_csp=True)
         pg = ctx.new_page()
         pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: console.append(m.text) if m.type == "error" else None)
         pg.add_init_script(f"localStorage.setItem('lang','en');localStorage.setItem('theme','{theme}');localStorage.setItem('view','heat');localStorage.setItem('src','local')")
         # no sideways scroll, anywhere
         for where, ready in (("/#/", "#hm"), ("/#/t/internet-cloudflare-dns", "#chart"), ("/#/targets", "table.tlist"), ("/#/sites", "table.slist")):
@@ -453,7 +456,7 @@ with sync_playwright() as p:
         pg.wait_for_timeout(300)
         check(f"phone {theme}: a second tap on the same cell opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
         ctx.close()
-    check("no page errors on the phone", not errors, errors)
+    check("no page errors or console errors on the phone", not errors and not console, errors + console)
     b.close()
 
 
@@ -517,43 +520,51 @@ with sync_playwright() as p:
     check("clusters: with a local site named, the rail shows both clusters", len(r) == 2 and any("100.70.42.1" in x for x in r), r)
     pg.evaluate("S.b = {...S.b, local: null}; renderDash();")
 
-    # the keyboard: a name is a link, Enter opens the target, from the table and from the cards
-    pg.click("[data-view=table]")
-    pg.wait_for_selector("#tw tbody a.nm")
-    pg.focus("#tw tbody tr[data-open] a.nm")
-    pg.keyboard.press("Enter")
-    pg.wait_for_function("S.id && S.det")
-    check("table: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
-    pg.goto(URL + "/#/")
-    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
-    pg.click("[data-view=cards]")
-    pg.wait_for_selector("[data-card] a.nm")
-    pg.focus("[data-card] a.nm")
-    pg.keyboard.press("Enter")
-    pg.wait_for_function("S.id && S.det")
-    check("cards: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+    def keyboard():
+        # the keyboard: a name is a link, Enter opens the target, from the table and from the cards
+        pg.click("[data-view=table]")
+        pg.wait_for_selector("#tw tbody a.nm")
+        pg.focus("#tw tbody tr[data-open] a.nm")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("S.id && S.det")
+        check("table: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
+        pg.goto(URL + "/#/")
+        pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+        pg.click("[data-view=cards]")
+        pg.wait_for_selector("[data-card] a.nm")
+        pg.focus("[data-card] a.nm")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("S.id && S.det")
+        check("cards: Tab to a name, Enter opens the target", pg.evaluate("location.hash").startswith("#/t/"), pg.evaluate("location.hash"))
 
-    # a refresh keeps the focus on the same name
-    pg.goto(URL + "/#/")
-    pg.wait_for_function("S.b && document.querySelector('[data-view]')")
-    pg.click("[data-view=table]")
-    pg.wait_for_selector("#tw tbody a.nm")
-    pg.focus("#tw tbody tr[data-open] a.nm")
-    before = pg.evaluate("document.activeElement.closest('[data-open]').dataset.open")
-    pg.evaluate("refresh()")
-    pg.wait_for_timeout(800)
-    after = pg.evaluate("document.activeElement.closest('[data-open]') && document.activeElement.closest('[data-open]').dataset.open")
-    check("a 60 s refresh keeps the focus on the same name", before and before == after, [before, after])
+        # a refresh keeps the focus on the same name
+        pg.goto(URL + "/#/")
+        pg.wait_for_function("S.b && document.querySelector('[data-view]')")
+        pg.click("[data-view=table]")
+        pg.wait_for_selector("#tw tbody a.nm")
+        pg.focus("#tw tbody tr[data-open] a.nm")
+        before = pg.evaluate("document.activeElement.closest('[data-open]').dataset.open")
+        pg.evaluate("refresh()")
+        pg.wait_for_timeout(800)
+        after = pg.evaluate("document.activeElement.closest('[data-open]') && document.activeElement.closest('[data-open]').dataset.open")
+        check("a 60 s refresh keeps the focus on the same name", before and before == after, [before, after])
 
-    # headers: a column that does not sort is not a button
-    pg.click("[data-view=table]")
-    pg.wait_for_selector("#tw thead")
-    check("table: only the sortable headers are buttons", pg.evaluate("document.querySelectorAll('#tw thead th button:not([data-sortk])').length") == 0)
-    pg.goto(URL + "/#/t/internet-cloudflare-dns")
-    pg.wait_for_function("S.det && S.trace && S.trace.cur")
-    pg.evaluate("document.querySelector('#rawd').open = true")
-    pg.wait_for_timeout(200)
-    check("target: the hop and raw table headers are plain", pg.evaluate("document.querySelectorAll('table.hops thead button, #raw thead button').length") == 0)
+        # headers: a column that does not sort is not a button
+        pg.click("[data-view=table]")
+        pg.wait_for_selector("#tw thead")
+        check("table: only the sortable headers are buttons", pg.evaluate("document.querySelectorAll('#tw thead th button:not([data-sortk])').length") == 0)
+        pg.goto(URL + "/#/t/internet-cloudflare-dns")
+        pg.wait_for_function("S.det && S.trace && S.trace.cur")
+        pg.evaluate("document.querySelector('#rawd').open = true")
+        pg.wait_for_timeout(200)
+        check("target: the hop and raw table headers are plain", pg.evaluate("document.querySelectorAll('table.hops thead button, #raw thead button').length") == 0)
+
+    soft_steps = [keyboard]
+    for step in soft_steps:
+        try:
+            step()
+        except Exception as e:
+            check(f"keyboard step {step.__name__} ran", False, type(e).__name__)
     check("no page errors", not errors, errors)
     ctx.close()
     b.close()
@@ -563,34 +574,42 @@ with sync_playwright() as p:
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
     errors = []
+
+    def ev(js):                  # a step that fails on the page is one failed check, not a stopped run
+        try:
+            return pg.evaluate(js)
+        except Exception as e:
+            errors.append(f"evaluate: {str(e)[:80]}")
+            return None
     ctx = b.new_context(viewport={"width": 1440, "height": 900}, bypass_csp=True)
     pg = ctx.new_page()
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.add_init_script(SLOW + "if (!sessionStorage.getItem('w5')) { sessionStorage.setItem('w5', '1'); localStorage.setItem('lang', 'en'); localStorage.setItem('theme', 'dark'); localStorage.setItem('src', 'all'); }")
     pg.goto(URL + "/#/")
     pg.wait_for_function("S.b && document.querySelector('[data-view]')")
-    r = pg.evaluate("""(() => { const e = I18N.en, p = I18N.pt;
+    r = ev("""(() => { const e = I18N.en, p = I18N.pt;
       const same = Object.keys(e).sort().join() === Object.keys(p).sort().join();
       const arity = Object.keys(e).filter(k => typeof e[k] === 'function' && typeof p[k] === 'function' && e[k].length !== p[k].length);
       return [same, arity]; })()""")
     check("both languages have the same keys, with the same arguments", r == [True, []], r)
     gone = ["degraded", "degradedS", "latencyS", "worst", "vantage", "lastRound", "routeChanged", "cAge", "cHop", "sKind", "worstAt", "rmapNow", "rmapBefore", "groupCell"]
-    check("no key nothing reads is left", not any(k in I18N.get("en", {}) for k in gone) if False else pg.evaluate(f"{json.dumps(gone)}.every(k => !(k in I18N.en) && !(k in I18N.pt))"))
-    check("one target is answered in the singular", pg.evaluate("[I18N.en.fBad(1, 5), I18N.en.fClear(1, '')]") == ["<b>1 of 5 targets needs attention.</b>", "The target answers normally."])
-    check("the Portuguese singular agrees too", pg.evaluate("[I18N.pt.fBad(1, 5), I18N.pt.fClear(1, '')]") == ["<b>1 de 5 alvos precisa de atenção.</b>", "O alvo responde normalmente."])
-    check("the Portuguese error is not English", "HTTP" not in pg.evaluate("I18N.pt.httpErr(500)"))
-    check("the search field and the groups are named", pg.evaluate("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label')]") == ["Search", "Groups"])
-    check("the groups of the page are named: view, colour, range", pg.evaluate("[...document.querySelectorAll('[role=group]')].every(g => g.getAttribute('aria-label'))"))
-    check("the update and target dialogs are named", pg.evaluate("[$('#tdlg').getAttribute('aria-labelledby'), $('#udlg').getAttribute('aria-labelledby')]") == ["tdlgT", "udlgT"])
+    check("no key nothing reads is left", not any(k in I18N.get("en", {}) for k in gone) if False else ev(f"{json.dumps(gone)}.every(k => !(k in I18N.en) && !(k in I18N.pt))"))
+    check("one target is answered in the singular", ev("[I18N.en.fBad(1, 5), I18N.en.fClear(1, '')]") == ["<b>1 of 5 targets needs attention.</b>", "The target answers normally."])
+    check("the Portuguese singular agrees too", ev("[I18N.pt.fBad(1, 5), I18N.pt.fClear(1, '')]") == ["<b>1 de 5 alvos precisa de atenção.</b>", "O alvo responde normalmente."])
+    msg = ev("I18N.pt.httpErr(500)")
+    check("the Portuguese error is not English", msg is not None and "HTTP" not in msg, msg)
+    check("the search field and the groups are named", ev("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label')]") == ["Search", "Groups"])
+    check("the groups of the page are named: view, colour, range", ev("[...document.querySelectorAll('[role=group]')].every(g => g.getAttribute('aria-label'))"))
+    check("the update and target dialogs are named", ev("[$('#tdlg').getAttribute('aria-labelledby'), $('#udlg').getAttribute('aria-labelledby')]") == ["tdlgT", "udlgT"])
 
     # the overview with no targets points at Add target when a target can be added
-    pg.evaluate("S.b = {...S.b, targets: [], editable: true}; renderDash();")
-    check("no targets yet: the empty overview offers Add target", pg.evaluate("!!document.querySelector('#view .empty [data-act=tadd]')"))
+    ev("S.b = {...S.b, targets: [], editable: true}; renderDash();")
+    check("no targets yet: the empty overview offers Add target", ev("!!document.querySelector('#view .empty [data-act=tadd]')"))
     pg.reload()
     pg.wait_for_function("S.b && document.querySelector('[data-view]')")
 
     # the AS name of a block is the one from its own trace, not the main one
-    r = pg.evaluate("""(() => { S.trace = { asn_names: { AS64500: 'AS64500 - Alpha Net' }, ptr_names: {} };
+    r = ev("""(() => { S.trace = { asn_names: { AS64500: 'AS64500 - Alpha Net' }, ptr_names: {} };
       const own = ipCell({ ip: '10.0.0.1', asn: 'AS64500' }, '', { asn_names: { AS64500: 'AS64500 - Beta Net' }, ptr_names: {} });
       return [own.includes('Beta Net'), own.includes('Alpha Net')]; })()""")
     check("a site's AS name comes from its own traceroute", r == [True, False], r)
@@ -603,10 +622,10 @@ with sync_playwright() as p:
     pg.add_init_script(SLOW + "localStorage.setItem('lang', 'pt'); localStorage.setItem('theme', 'dark'); localStorage.setItem('src', 'all'); localStorage.setItem('view', 'heat');")
     pg.goto(URL + "/#/")
     pg.wait_for_function("S.b && document.querySelector('[data-view]')")
-    r = pg.evaluate("[ms(12.5), ms(1.5), pct(0.5), fmtTick(2.5)]")
+    r = ev("[ms(12.5), ms(1.5), pct(0.5), fmtTick(2.5)]")
     check("Portuguese numbers use the decimal comma", r[:2] == ["12,5", "1,50"] and r[2].startswith("0,5") and r[3] == "2,5", r)
     check("Portuguese: the search, the groups and the view are named in Portuguese",
-          pg.evaluate("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label'), $('[data-view]').closest('[role=group]').getAttribute('aria-label')]") == ["Pesquisar", "Grupos", "Vista"])
+          ev("[$('#q').getAttribute('aria-label'), $('#tree').getAttribute('aria-label'), $('[data-view]').closest('[role=group]').getAttribute('aria-label')]") == ["Pesquisar", "Grupos", "Vista"])
     pg.goto(URL + "/#/t/internet-cloudflare-dns")
     pg.wait_for_function("S.det && S.trace && S.trace.cur && document.querySelector('#trace h2')")
     check("Portuguese: the traceroute heading is the same name", pg.text_content("#trace h2") == "Traceroute · mtr")
@@ -730,23 +749,28 @@ with sync_playwright() as p:
     check("a group picked on the targets page opens", pg.evaluate("location.hash") == "#/?g=Internet"
           and pg.text_content("#view h1") == "Internet")
 
-    # the sign-out is a form that POSTs; no link in the page still does a GET
-    pg.goto(EDIT_URL + "/#/")
-    pg.wait_for_function("S.b && S.b.auth")
-    r = pg.evaluate("[document.querySelector('#out').tagName, document.querySelector('#out').method, document.querySelector('#out').getAttribute('action'), document.querySelector('#out button').textContent, document.querySelector('a[href=\"/logout\"]') === null]")
-    check("sign out is a POST form, and no link still does a GET", r == ["FORM", "post", "/logout", "Sign out", True], r)
+    def signout_and_save():
+        # the sign-out is a form that POSTs; no link in the page still does a GET
+        pg.goto(EDIT_URL + "/#/")
+        pg.wait_for_function("S.b && S.b.auth")
+        r = pg.evaluate("[document.querySelector('#out').tagName, document.querySelector('#out').method, document.querySelector('#out').getAttribute('action'), document.querySelector('#out button').textContent, document.querySelector('a[href=\"/logout\"]') === null]")
+        check("sign out is a POST form, and no link still does a GET", r == ["FORM", "post", "/logout", "Sign out", True], r)
 
-    # a double press of Save sends one request
-    posts = []
-    pg.on("request", lambda rq: posts.append(rq.url) if rq.method == "POST" and rq.url.endswith("/api/targets") else None)
-    pg.click("[data-act=tadd]")
-    pg.fill("#tform [name=group]", "Internet")
-    pg.fill("#tform [name=name]", "Twice")
-    pg.fill("#tform [name=address]", "9.9.9.10")
-    pg.evaluate("(() => { const f = document.querySelector('#tform'); f.requestSubmit(); f.requestSubmit(); })()")
-    pg.wait_for_function("!TG.busy && TG.data.targets.some(x => x.name === 'Twice')")
-    pg.wait_for_timeout(300)
-    check("a double press of Save sends one request", len(posts) == 1, len(posts))
+        # a double press of Save sends one request
+        posts = []
+        pg.on("request", lambda rq: posts.append(rq.url) if rq.method == "POST" and rq.url.endswith("/api/targets") else None)
+        pg.click("[data-act=tadd]")
+        pg.fill("#tform [name=group]", "Internet")
+        pg.fill("#tform [name=name]", "Twice")
+        pg.fill("#tform [name=address]", "9.9.9.10")
+        pg.evaluate("(() => { const f = document.querySelector('#tform'); f.requestSubmit(); f.requestSubmit(); })()")
+        pg.wait_for_function("!TG.busy && TG.data.targets.some(x => x.name === 'Twice')")
+        pg.wait_for_timeout(300)
+        check("a double press of Save sends one request", len(posts) == 1, len(posts))
+    try:
+        signout_and_save()
+    except Exception as e:
+        check('sign out and a double Save ran', False, type(e).__name__)
     check("no page errors", not errors, errors)
     b.close()
 srv.shutdown()
