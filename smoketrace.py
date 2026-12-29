@@ -2408,7 +2408,7 @@ class Alerter:
         title = f"{t['name']} is {WORDS[s['status']]}" if s["status"] != "ok" else f"{t['name']} is OK again"
         lines = [f"Median {s['median']:.1f} ms · loss {s['loss']:.0f} %" if s["median"] is not None
                  else f"Loss {s['loss']:.0f} %", f"Was {WORDS[old]}"]
-        origin = loss_origin(hops)
+        origin = loss_origin(hops) if (s["loss"] or 0) > 0 else None     # no ping loss: a silent hop is rate-limiting
         if origin is not None and s["status"] != "ok":
             lines.append("Real loss starts at " + self.hop_text(db, next(h for h in hops if h["ttl"] == origin)))
         answered = [h for h in hops if h["ip"]]

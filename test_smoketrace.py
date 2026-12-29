@@ -2247,6 +2247,19 @@ def test_source_alerts_keep_their_state_in_the_table():
         assert [e["title"] for e in after] == ["Agent porto is back"]
 
 
+def test_status_event_blames_no_hop_when_the_round_lost_no_ping():
+    hops = [hop(1, "10.0.0.1"), hop(2, "198.51.100.1", 80.0), hop(3, "10.0.0.9", 80.0)]   # 2 and 3 rate-limit mtr only
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        with st.db_open(db) as c:
+            quiet = alerts.status_event(c, "local", st.Handler.targets[0],
+                                        {"status": "warn", "median": 30.0, "loss": 0.0}, "ok", hops, T0)
+            assert not any(line.startswith("Real loss") for line in quiet["lines"]), quiet["lines"]
+            lossy = alerts.status_event(c, "local", st.Handler.targets[0],
+                                        {"status": "crit", "median": 30.0, "loss": 25.0}, "ok", hops, T0)
+            assert "Real loss starts at hop 2 (198.51.100.1)" in lossy["lines"], lossy["lines"]
+
+
 # ---------- the dashboard ----------
 
 def test_board_minis_compare_and_gzip():
