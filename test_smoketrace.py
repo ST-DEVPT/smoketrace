@@ -1330,11 +1330,22 @@ def test_the_sample_password_stops_the_server_unless_allowed():
             st.shutil.which = lambda b: "/usr/bin/" + b          # fping and mtr are not needed to get this far
             os.environ["PASSWORD"] = "change-me"
             sys.argv = ["smoketrace.py", "--db", str(Path(d, "s.db")), "--targets", str(Path(d, "nowhere.ini"))]
+            class Started(Exception):
+                pass
+
+            def stub(*_a, **_k):                                 # if main() gets this far, it would start serving
+                raise Started()
+            saved_server = st.ThreadingHTTPServer
+            st.ThreadingHTTPServer = stub
             try:
                 st.main()
                 raise AssertionError("served with the sample password")
             except SystemExit as e:
                 assert "change-me" in str(e), e
+            except Started:
+                raise AssertionError("served with the sample password")
+            finally:
+                st.ThreadingHTTPServer = saved_server
             # (the allowed start is not run here: it would open the database and the server)
         finally:
             st.shutil.which, sys.argv, st.PASSWORD = saved[0], saved[1], saved[3]
