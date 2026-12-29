@@ -112,11 +112,27 @@ def target_id(group, name):
     return slug(s)[:200].strip("-") or "t-" + hashlib.sha1(s.encode()).hexdigest()[:10]
 
 
+def bad_char(c):
+    """Control, format, surrogate and line/paragraph separator characters: they reach the page, logs and alerts as
+    text that hides or reorders what it says (bidi overrides, NUL). A zero-width joiner or non-joiner stays: it is
+    part of real words in some scripts."""
+    return c not in "\u200c\u200d" and unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+
+def has_bad(s):
+    return any(bad_char(c) for c in s)
+
+
+def tidy(s):
+    """The text with each such character replaced by a space: what a file with one in it is loaded as."""
+    return "".join(" " if bad_char(c) else c for c in s)
+
+
 def make_target(tid, group, name, host, probe="icmp", port=None, lookup=None, slaves=None, master=True,
                 loss_warn=None, loss_crit=None, latency_warn=None, family=None):
     """slaves None: every agent probes it; master: the server's own probe does too. Thresholds None: the defaults.
     family 6: an ICMP target measured over IPv6 (FPing6); None: whatever the system picks."""
-    t = {"id": tid, "group": group, "name": name, "host": host, "probe": probe, "port": port, "lookup": lookup,
+    t = {"id": tid, "group": tidy(group), "name": tidy(name), "host": host, "probe": probe, "port": port, "lookup": lookup,
          "slaves": slaves, "master": master, "loss_warn": loss_warn, "loss_crit": loss_crit, "latency_warn": latency_warn,
          "family": family}
     check_target(t)
@@ -209,6 +225,9 @@ def target_from(d, tid, strict=True):
         raise ValueError("group: a name without [ ] or line breaks, up to 120 characters")
     if not name or (strict and (len(name) > 120 or any(c in name for c in "=\n\r"))):
         raise ValueError("name: a name without = or line breaks, up to 120 characters")
+    for field, value in (("group", group), ("name", name)):
+        if strict and has_bad(value):
+            raise ValueError(f"{field}: no control or format characters (a NUL, a tab or a bidi mark such as U+202E)")
     slaves = d.get("slaves")
     if slaves is not None and not (isinstance(slaves, list) and all(isinstance(x, str) and NAME_RE.fullmatch(x) for x in slaves)):
         raise ValueError("slaves: a list of agent names")
@@ -428,7 +447,7 @@ def parse_smokeping(lines):
 
 def clean(s):
     """A label the target page and targets.json can hold: no [ ] = or line breaks, at most 120 characters."""
-    return re.sub(r"[\[\]=\r\n]+", " ", str(s)).strip()[:120]
+    return re.sub(r"[\[\]=\r\n]+", " ", tidy(str(s))).strip()[:120]
 
 
 def smokeping_targets(secs):
@@ -1776,6 +1795,8 @@ def edit_site(path, sources, d):
         v = d.get(k) if d.get(k) is not None else ""
         if not isinstance(v, str):
             raise ValueError(f"{k}: text only")
+        if has_bad(v):
+            raise ValueError(f"{k}: no control or format characters")
         v = " ".join(v.split())
         if len(v) > n:
             raise ValueError(f"{k}: at most {n} characters")
@@ -2118,7 +2139,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
                         log(f"dropped {len(state['backlog']) - len(kept)} round(s) stamped ahead of this clock")
                     state["backlog"] = kept
                     rounds, ip = [p for _, p in list(kept)[:PULL_BATCH]], state["ip"]
-            except (ValueError, KeyError, TypeError, AttributeError) as e:
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
                 return self.reply(400, json.dumps({"error": str(e)}).encode())
             # the rounds are JSON already: they are joined into the answer, not encoded again
             tail = json.dumps({"ip": ip, "version": VERSION, "sent": int(time.time())}, separators=(",", ":"))
@@ -2210,6 +2231,8 @@ def pull_rounds(path, name, agent):
                 now = int(time.time())
                 got = read_json(r, 64 << 20)
             rounds = got["rounds"]
+            if not isinstance(rounds, list):
+                raise ValueError(f"rounds is {type(rounds).__name__}, not a list")
         except urllib.error.HTTPError as e:
             redirected(e, agent["url"])
             log(f"cannot pull from {name} ({agent['url']}): {e}")
@@ -3349,7 +3372,7 @@ class Handler(BaseHTTPRequestHandler):
         now = int(time.time())
         try:
             ts, pings, traces, dropped = clean_round(json.loads(body), {t["id"] for t in targets_for(name)}, now, name)
-        except (ValueError, KeyError, TypeError, AttributeError) as e:
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
             log(f"rejected a round from {name}: {e}")
             return self.send(400, json.dumps({"error": f"bad round: {e}"}).encode(), "application/json")
         store(self.db, *round_rows(name, ts, pings, traces), now)
