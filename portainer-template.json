@@ -1,0 +1,30 @@
+{
+  "version": "3",
+  "templates": [
+    {
+      "type": 3,
+      "title": "smoketrace",
+      "description": "Network path and latency monitoring: pings and traceroutes to your targets, with history and alerts. The server runs on host networking with only NET_RAW added.",
+      "note": "Set PASSWORD before deploying: the page's sign-in. Traceroutes need host networking, so the server sees your real gateway. Not tested by us in Portainer itself: the stack is docker-compose.yml from the repository.",
+      "categories": ["monitoring", "networking"],
+      "platform": "linux",
+      "repository": {
+        "url": "https://github.com/ST-DEVPT/smoketrace",
+        "stackfile": "docker-compose.yml"
+      },
+      "env": [
+        {
+          "name": "PASSWORD",
+          "label": "PASSWORD",
+          "description": "The sign-in for the page and its API. Required: the stack refuses to start without it."
+        },
+        {
+          "name": "TZ",
+          "label": "TZ",
+          "description": "Time zone for the logs, for example Europe/Lisbon. UTC when empty.",
+          "default": "UTC"
+        }
+      ]
+    }
+  ]
+}
