@@ -164,7 +164,7 @@ jobs:
     # the image as shipped, configured from a SmokePing config: a server and a remote agent (a SmokePing slave with
     # its secret), each with only NET_RAW, a read-only root and no-new-privileges, probing loopback for real;
     # the agent takes its targets and its pings from the server and its rounds must reach it
-    needs: [test, mariadb, demo, ui, probes]
+    needs: [test, mariadb, demo, ui, probes, compose]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
