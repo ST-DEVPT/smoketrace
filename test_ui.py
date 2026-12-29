@@ -43,6 +43,21 @@ def check(name, ok, detail=""):
         fails.append(name)
 
 
+def wait_for(pg, expr, timeout=10000):
+    """Poll a page expression. CSP forbids the string evaluation wait_for_function does."""
+    import time
+    end = time.time() + timeout / 1000
+    while time.time() < end:
+        if pg.evaluate("() => !!(" + expr + ")"):
+            return
+        pg.wait_for_timeout(100)
+    raise TimeoutError(expr)
+
+
+def jq(s):
+    return json.dumps(s)
+
+
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
     pg = b.new_page(viewport={"width": 1440, "height": 900}, bypass_csp=True)   # the checks below evaluate strings
@@ -1192,6 +1207,80 @@ with sync_playwright() as p:
         check('sign out and a double Save ran', False, type(e).__name__)
     check("no page errors", not errors, errors)
     b.close()
+# ---------- keyboard and Escape (6): a group opens from the keyboard, Escape leaves every open form and the drawer,
+# a Portuguese threshold is written with a decimal comma ----------
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.add_init_script("if (!sessionStorage.getItem('k6')) { sessionStorage.setItem('k6', '1');"
+                       " localStorage.setItem('lang', 'en'); localStorage.setItem('theme', 'dark'); localStorage.setItem('view', 'heat'); }")
+    pg.goto(URL + "/#/")
+    wait_for(pg, "S.b")
+    # a closed group with groups under it: the arrow keys open it, and focus stays on it
+    g = pg.evaluate("""() => { const c = [...document.querySelectorAll('#tree .chev[data-tog]')].find(c => !c.classList.contains('open'));
+        return c ? c.dataset.tog : null; }""")
+    check("the demo has a closed group with groups under it", g is not None)
+    if g:
+        try:
+            pg.focus(f'#tree button.node[data-g="{g}"]')
+            pg.keyboard.press("ArrowRight")
+            wait_for(pg, f"S.open.has({jq(g)})")
+            pg.wait_for_timeout(100)
+            r = pg.evaluate("[document.activeElement.dataset.g, !!document.querySelector('#tree .kids')]")
+            check("the arrow right key opens a group and keeps the focus on it", r == [g, True], r)
+            pg.keyboard.press("ArrowLeft")
+            wait_for(pg, f"!S.open.has({jq(g)})")
+            pg.wait_for_timeout(100)
+            check("the arrow left key closes it again, focus still on it", pg.evaluate("document.activeElement.dataset.g") == g)
+        except Exception as e:
+            check("the arrow keys open and close a group", False, type(e).__name__)
+    pg.set_viewport_size({"width": 390, "height": 844})
+    pg.wait_for_timeout(150)
+    pg.click("#menuBtn")
+    pg.wait_for_timeout(120)
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(120)
+    check("Escape closes the phone's group drawer", pg.evaluate("document.body.classList.contains('drawer')") is False)
+    pg.set_viewport_size({"width": 1440, "height": 900})
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    wait_for(pg, "S.det")
+    pg.evaluate("S.det.loss_crit = 2.5; renderDetail()")
+    pg.close()
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    pg.add_init_script("if (!sessionStorage.getItem('k6pt')) { sessionStorage.setItem('k6pt', '1'); localStorage.setItem('lang', 'pt'); localStorage.setItem('theme', 'dark'); }")
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    wait_for(pg, "S.det")
+    pg.evaluate("S.det.loss_crit = 2.5; renderDetail()")
+    legend = pg.evaluate("document.querySelector('#legend').textContent")
+    check("Portuguese thresholds use the decimal comma", "2,5" in legend and "2.5" not in legend, legend)
+    pg.close()
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    pg.add_init_script("if (!sessionStorage.getItem('k6e')) { sessionStorage.setItem('k6e', '1'); localStorage.setItem('lang', 'en'); localStorage.setItem('theme', 'dark'); }")
+    pg.goto(EDIT_URL + "/login")
+    pg.fill("#p", "pw-for-the-test")
+    pg.click("#b")
+    pg.wait_for_url(EDIT_URL + "/")
+    pg.goto(EDIT_URL + "/#/targets")
+    wait_for(pg, "TG.data && document.querySelector('[data-tedit]')")
+    pg.click("[data-act=tadd]")
+    wait_for(pg, "document.querySelector('#tform')")
+    pg.focus("#tform [name=name]")
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(150)
+    check("Escape leaves the inline target form", pg.evaluate("!document.querySelector('#tform')"))
+    pg.goto(EDIT_URL + "/#/sites")
+    wait_for(pg, "SI.data && document.querySelector('[data-act=sadd]')")
+    pg.click("[data-act=sadd]")
+    wait_for(pg, "document.querySelector('#aform')")
+    pg.focus("#aform [name=name]")
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(150)
+    check("Escape leaves the Add-site panel", pg.evaluate("!document.querySelector('#aform')"))
+    check("no page errors in the keyboard checks", not errors, errors)
+    b.close()
+
 srv.shutdown()
 
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
