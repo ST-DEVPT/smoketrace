@@ -76,7 +76,7 @@ and reads the traceroute for you.
 <table>
   <tr>
     <td valign="top" width="68%">
-      <img alt="The traceroute on route B against route A: the two route lines part at hop 5, where loss starts, and the new route runs on to hop 8; the AS and operator of every hop" src="docs/trace.jpg"><br><br>
+      <img alt="The traceroute on route B against route A: the two route lines part at hop 5, and the new route runs on to hop 8; the AS and operator of every hop" src="docs/trace.jpg"><br><br>
       <img alt="Two paths taking turns over three hours, route B costing 3 ms, with the tooltip open" src="docs/flap.jpg">
     </td>
     <td valign="top" align="center">
@@ -212,6 +212,8 @@ first change. Coming from SmokePing? smoketrace can [read its config as it is](d
 
 An agent is the same image at another place (another office, a VPS, a friend's house). It has no config of its
 own: the server tells it what to probe.
+
+<p align="center"><img alt="The Sites page: two sites, each with its public address, network, country, place, last round and version" src="docs/sites.jpg"></p>
 
 The quickest way is **Sites** → **Add site** (signed in): give the site a name, and the page writes the `AGENTS` entry
 for the server and the command, the compose file or the `install.sh` line for the site, with a new random token in
