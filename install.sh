@@ -6,7 +6,7 @@
 #   sudo env TOKEN=... sh install.sh --agent --listen HOST:PORT [--name NAME] [VERSION]
 #   sudo sh install.sh --uninstall                 removes the program and the service; keeps the data and settings
 #
-# Everything is checked before anything is installed. The server asks for PASSWORD (or makes one) unless
+# What you give is checked before anything is installed. The server asks for PASSWORD (or makes one) unless
 # /etc/smoketrace.env has one; every other line of that file is kept. An agent takes TOKEN from the environment, so
 # it stays out of the process list (--token also works). Running the script again updates the program and, for an
 # agent, changes only what is given. The archive comes over https from github.com and is unpacked, never piped into
@@ -190,12 +190,14 @@ fetch_source() {                       # sets SRC to a directory holding this re
         printf 'downloaded release %s\n' "$tag"
     fi
     [ -f "$SRC/smoketrace.py" ] && [ -f "$SRC/index.html" ] && [ -f "$SRC/smoketrace.service" ] && [ -d "$SRC/fonts" ] \
-        || die "the source has no smoketrace files: $SRC"
+        && [ -f "$SRC/targets.ini" ] || die "the source has no smoketrace files: $SRC"
 }
 
 install_program() {
     install -d -m 755 "$PREFIX" "$PREFIX/fonts"
     install -m 644 "$SRC/smoketrace.py" "$SRC/index.html" "$PREFIX/"
+    # the example the first start writes to $DATA; one that is already here may be yours, so it stays
+    [ -f "$PREFIX/targets.ini" ] || install -m 644 "$SRC/targets.ini" "$PREFIX/"
     cp -R "$SRC/fonts/." "$PREFIX/fonts/"
     chmod -R a+rX "$PREFIX"
 }

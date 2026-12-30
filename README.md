@@ -317,7 +317,7 @@ scrape_configs:
     static_configs: [{targets: ["smoketrace.lan:8099"]}]
 ```
 
-[`docs/grafana.json`](docs/grafana.json) is a dashboard to import. Its three stat panels show *No data* when
+[`docs/grafana.json`](docs/grafana.json) is a dashboard to import. Its stat panels show *No data* when
 smoketrace is silent, rather than `0`.
 
 ## Updates

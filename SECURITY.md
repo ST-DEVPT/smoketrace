@@ -93,9 +93,9 @@ This is the complete list. Nothing else is sent anywhere.
    (`o-o.myaddr.l.google.com`, one DNS question) for the address it is seen from.
 4. **Networks and countries** (ASN on): the network of each hop and site address, and their AS names, are asked of
    Team Cymru over DNS (`origin.asn.cymru.com`, `asn.cymru.com`). `mtr` asks the same for the hops it traces.
+   If `/etc/resolv.conf` names no resolver, smoketrace asks `1.1.1.1`.
 5. **Reverse DNS** (RDNS on, the default): the names of public hop addresses are asked of the server's resolver.
-   Private and carrier-grade NAT addresses are never asked. If `/etc/resolv.conf` names no resolver, `1.1.1.1` is
-   used. `RDNS=0` turns this off; `ASN=0` turns it off as well.
+   Private and carrier-grade NAT addresses are never asked. `RDNS=0` turns this off; `ASN=0` turns it off as well.
 6. **Release check** (`UPDATE_CHECK`, on by default): every 6 hours the server asks the GitHub API for the latest
    release, without any token. `UPDATE_CHECK=0` turns this off. Agents never ask.
 7. **Alerts**: to the Discord, ntfy and webhook addresses you set.
@@ -110,7 +110,7 @@ The page loads no fonts, scripts or styles from anywhere else: its fonts are in 
   `no-new-privileges`. The compose files drop every other capability.
 - The image listens on every interface (`BIND=0.0.0.0`), since a port mapping needs that. The example compose files
   and the systemd unit bind to `127.0.0.1`, so the page answers on the host only until you set `BIND=0.0.0.0`. Set a
-  password before you do.
+  password before you do. The Portainer template sets `0.0.0.0` and asks for the password.
 - Outside Docker, smoketrace listens on `127.0.0.1` unless `BIND` says otherwise.
 - The systemd unit runs as a dynamic, unprivileged user with the same single capability. Its secrets are read from
   `/etc/smoketrace.env`, which only root may read.
