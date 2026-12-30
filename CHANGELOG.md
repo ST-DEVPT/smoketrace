@@ -57,7 +57,7 @@ are on the server and apply to every agent, old or new.
   script does not run.
 - **Writes survive a busy database.** Writes retry when the database is locked
   (SQLite and MariaDB). Stopping with Ctrl-C or `SIGTERM` finishes the store in progress, waits up to 5 s for an alert
-  being sent, and checkpoints the
+  being sent (a second signal ends that wait at once, without the checkpoint), and checkpoints the
   database. Old rows are pruned in the background, in short windows, not during a round. An upgrade of an old
   SQLite database is one transaction.
 - **Alerts are steadier.** A status change is alerted when the last two stored rounds agree, so a single blip is
