@@ -1768,7 +1768,7 @@ function eventText(e, m) {
   const x = m.get(e.target);
   if (!x) return "";
   const from = S.b.source === ALL && e.source ? ` <span class="dim">· ${esc(e.source)}</span>` : "";
-  if (e.kind === "route") return `${SWAP}<span class="tx"><b>${esc(x.name)}</b> <span>${t("route")} ${esc(e.from)}${ARROW}${esc(e.to)}${from}</span></span>`;
+  if (e.kind === "route") return `${SWAP}<span class="tx"><b>${esc(x.name)}</b> <span>${e.from == null ? t("routeTick") : `${t("route")} ${esc(e.from)}${ARROW}${esc(e.to)}`}${from}</span></span>`;
   return `${icon(e.to)}<span class="tx"><b>${esc(x.name)}</b> <span>${t(e.from)}${ARROW}${t(e.to)}${from}</span></span>`;
 }
 function timelineHtml(sc) {

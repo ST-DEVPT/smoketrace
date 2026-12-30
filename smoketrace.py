@@ -327,7 +327,7 @@ def parse_agents(spec, local):
 # ---------- SmokePing's config ----------
 
 SECTION_RE = re.compile(r"\*\*\*\s*(\w+)\s*\*\*\*")
-NODE_RE = re.compile(r"(\++)\s*(\S+)")
+NODE_RE = re.compile(r"(\++)\s*(.+)")     # a node name may hold spaces: a line that fails here would take the next host
 PROBE_KINDS = {"FPing": "icmp", "FPing6": "icmp", "TCPPing": "tcp", "DNS": "dns"}
 INHERITED = ("probe", "slaves", "nomasterpoll", "port", "lookup", "loss_warn", "loss_crit", "latency_warn")
 
@@ -571,6 +571,8 @@ def default_gateway(route, own=""):
             gw, metric = ipaddress.IPv4Address(bytes.fromhex(f[2])[::-1]), int(f[6])     # little-endian hex
         except ValueError:
             continue
+        if gw.is_unspecified:            # a PPP link with gateway 0.0.0.0 has no router to watch
+            continue
         if best is None or metric < best[0]:
             best = (metric, gw)
     if best is None or not best[1].is_private:
@@ -793,7 +795,7 @@ def real_ping(targets, _ts):
             try:
                 by_host = fping([t["host"] for t in group], family)
                 out.update({t["id"]: by_host.get(t["host"]) or [None] * PINGS for t in group})
-            except RuntimeError as e:      # the TCP and DNS numbers of this round still count
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:      # fping missing, killed or late: TCP and DNS still count
                 log(f"fping failed: {e}")
                 failed = e
         if failed and not futs and not out:
@@ -1263,13 +1265,18 @@ def route_segments(traces):
     for ts, key in traces:
         if key != last:         # most rounds repeat the last path: only a different one is looked at
             p, last = split_path(key), key
-            if segs and same_route(known[segs[-1]["route"]], p):
-                i = segs[-1]["route"]
-            else:
-                i = next((k for k, q in enumerate(known) if same_route(q, p)), None)
-                if i is None:
-                    known.append(p)
-                    i = len(known) - 1
+            cur = segs[-1]["route"] if segs else None
+            cands = [k for k, q in enumerate(known) if same_route(q, p)]
+            if cur in cands:                 # still the route it was on: a silent hop or a cut trace is no change
+                i = cur
+            elif len(cands) == 1:
+                i = cands[0]
+            elif cands:                      # several routes fit a partial trace and it is not the current one: undecided
+                i = cur
+            else:                            # no known route fits: a new one (never a merge of two partial traces)
+                known.append(p)
+                i = len(known) - 1
+            if i != cur:
                 segs.append({"route": i, "from": ts, "to": ts})
             if fuller(known[i], p):      # a partial trace never overwrites a fuller one of the same route
                 known[i] = p
@@ -2275,8 +2282,15 @@ def pull_rounds(path, name, agent):
 # ---------- queries ----------
 
 def load_paths(db, src, tid, since=0):
-    """[(ts, path key)] of one target's traces, oldest first."""
-    return db.execute("SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts", (src, tid, since)).fetchall()
+    """[(ts, path key)] of one target's traces, oldest first, led by the last one before since: the route the window
+    starts on, so a change right after the window's start is seen (a window without it counted none)."""
+    rows = db.execute("SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts", (src, tid, since)).fetchall()
+    if since:
+        seed = db.execute("SELECT ts, path FROM path WHERE source=? AND target=? AND ts<? ORDER BY ts DESC LIMIT 1",
+                          (src, tid, since)).fetchone()
+        if seed:
+            rows.insert(0, tuple(seed))
+    return rows
 
 
 def hops_at(db, src, tid, ts):
@@ -2297,17 +2311,25 @@ def last_trace(db, src, tid):
 BULK_CHUNK = 100            # targets per "target IN (...)" read: one statement per chunk, not per target
 PING_SQL = "SELECT target, ts, median, loss, jitter FROM ping WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
 PATH_SQL = "SELECT target, ts, path FROM path WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
+PATH_SEED_SQL = ("SELECT target, ts, path FROM path p WHERE source=? AND target IN ({}) AND ts=(SELECT MAX(q.ts) FROM path q "
+                 "WHERE q.source=p.source AND q.target=p.target AND q.ts<?) ORDER BY target")
 
 
-def bulk_rows(db, sql, src, tids, since):
+def bulk_rows(db, sql, src, tids, since, seed=None):
     """{target: [row without the target]} for many targets, a statement per BULK_CHUNK targets. Targets with no
-    rows are missing from the result."""
+    rows are missing from the result. seed: a SQL with the same placeholders as sql, returning each target's last row
+    before since (as load_paths does); it is put first."""
     out = {}
     for i in range(0, len(tids), BULK_CHUNK):
         chunk = tids[i:i + BULK_CHUNK]
-        rows = db.execute(sql.format(",".join("?" * len(chunk))), (src, *chunk, since)).fetchall()
+        marks = ",".join("?" * len(chunk))
+        if seed:
+            for tid, group in itertools.groupby(db.execute(seed.format(marks), (src, *chunk, since)).fetchall(),
+                                                key=itemgetter(0)):
+                out[tid] = [r[1:] for r in group]
+        rows = db.execute(sql.format(marks), (src, *chunk, since)).fetchall()
         for tid, group in itertools.groupby(rows, key=itemgetter(0)):
-            out[tid] = [r[1:] for r in group]
+            out[tid] = out.get(tid, []) + [r[1:] for r in group]
     return out
 
 
@@ -2337,7 +2359,7 @@ def summaries(db, src, targets, now, full=True, spark=True):
         chunk = targets[i:i + BULK_CHUNK]
         tids = [t["id"] for t in chunk]
         rows = bulk_rows(db, PING_SQL, src, tids, now - 86400)
-        paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400) if full else {}
+        paths = bulk_rows(db, PATH_SQL, src, tids, now - 86400, PATH_SEED_SQL) if full else {}
         out.update({t["id"]: summary(db, src, t, now, full, spark, rows.get(t["id"], []), paths.get(t["id"], []))
                     for t in chunk})
     return out
@@ -2384,7 +2406,7 @@ def target_detail(db, src, t, rng, now):
     segs, known = route_segments(load_paths(db, src, t["id"]))    # whole history: route letters stay stable
     vis = [{**s, "label": label(s["route"]), "hops": len(known[s["route"]]), "change": k > 0 and s["from"] >= since}
            for k, s in enumerate(segs) if s["end"] > since]
-    events = target_events(db, src, t, since, now, rows=rows)[:100]      # the same window: no second read
+    events = target_events(db, src, t, since, now, rows=rows, segs=segs)[:100]      # the same window, the same route letters
     return {"target": summary(db, src, t, now, full=False), "source": src, "from": since, "to": now, "events": events,
             "bucket": bucket, "points": bucketize(rows, bucket), "segments": vis, "step": STEP,
             "loss_warn": threshold(t, "loss_warn", LOSS_WARN), "loss_crit": threshold(t, "loss_crit", LOSS_CRIT),
@@ -2479,8 +2501,9 @@ def hop_info(db, hops, loss=None):
             "ptr": ptr_of(db, [h["ip"]]).get(h["ip"])}
 
 
-def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, stats=None):
-    """Status and route changes of one target as one source saw them, newest first."""
+def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, stats=None, letters=True):
+    """Status and route changes of one target as one source saw them, newest first. Route letters come from segs, so
+    they match the chart only when segs is the whole history (target_detail); letters=False gives none (the board)."""
     if rows is None:
         rows = db.execute("SELECT ts, median, loss, jitter, rtts FROM ping WHERE source=? AND target=? AND ts>=? "
                           "ORDER BY ts", (src, t["id"], since)).fetchall()
@@ -2494,8 +2517,9 @@ def target_events(db, src, t, since, now, rows=None, segs=None, baseline=None, s
         stats = [status(r[1], r[2]) for r in rows]
     ev = [{"ts": ts, "kind": "status", "target": t["id"], "source": src, "from": a, "to": b}
           for ts, a, b in status_events(zip((r[0] for r in rows), stats))]
-    ev += [{"ts": s["from"], "kind": "route", "target": t["id"], "source": src, "from": label(segs[k - 1]["route"]),
-            "to": label(s["route"])} for k, s in enumerate(segs) if k > 0]
+    ev += [{"ts": s["from"], "kind": "route", "target": t["id"], "source": src,
+            "from": label(segs[k - 1]["route"]) if letters else None, "to": label(s["route"]) if letters else None}
+           for k, s in enumerate(segs) if k > 0 and s["from"] >= since]
     return sorted(ev, key=lambda e: -e["ts"])
 
 
@@ -2525,7 +2549,7 @@ def board(db, sources, src, targets, rng, now, seen=None):
             chunk = mine[i:i + size]
             tids = [t["id"] for t in chunk]
             rows_of = bulk_rows(db, PING_SQL, src, tids, min(start, now - 86400))
-            paths_of = bulk_rows(db, PATH_SQL, src, tids, start)
+            paths_of = bulk_rows(db, PATH_SQL, src, tids, start, PATH_SEED_SQL)
             for x in sources:    # the other sites' state over 24 h, one read each (none again if the memo has it)
                 if x != src and len(sources) > 1:
                     need = [t for t in chunk if x in probers(t, sources) and (x, t["id"]) not in seen]
@@ -2551,14 +2575,14 @@ def board(db, sources, src, targets, rng, now, seen=None):
             if m is not None:
                 cmed[i].append(m)
         segs, _ = route_segments(paths)
-        changes = [sg["from"] for k, sg in enumerate(segs) if k > 0]
+        changes = [sg["from"] for k, sg in enumerate(segs) if k > 0 and sg["from"] >= now - rng]   # this board's own window, as the chart and the events use
         meds = []
         for i, c in enumerate(cmed):
             v = round(statistics.median(c), 1) if c else None
             meds.append(v)
             if v is not None:
                 fleet[i].append(v)
-        evs = target_events(db, src, t, start, now, rows, segs, base, stats)
+        evs = target_events(db, src, t, now - rng, now, rows, segs, base, stats, letters=False)
         events += evs
         by = {x: seen[x, t["id"]] for x in probers(t, sources)} if len(sources) > 1 else None
         out.append({"id": t["id"], "name": t["name"], "group": t["group"], "host": t["host"], "probe": t["probe"],

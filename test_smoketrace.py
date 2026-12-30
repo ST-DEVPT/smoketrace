@@ -1,5 +1,6 @@
 """Self-checks for smoketrace (loopback only, no internet). Run: python test_smoketrace.py  (or pytest)."""
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -862,6 +863,135 @@ def test_trace_detail_compares_previous_route():
             assert r["fallback"] and r["cur"]["ts"] == 0 and r["prev"] is None
             assert st.trace_detail(c, "local", "t", 900, "round")["prev"]["ts"] == 600
             assert st.trace_detail(c, "porto", "t", None, "route") == {"cur": None}   # sources never mix
+
+
+# verifier 4B: a window's routes start from the route it begins on, and its Events use the chart's route letters
+def test_a_window_starts_on_the_route_it_was_on():
+    A = [hop(1, "a"), hop(2, "b")]
+    B = [hop(1, "a"), hop(2, "x")]
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        st.store(db, [], [("local", "t", ts, json.dumps(h), st.path_key(h)) for ts, h in ((0, A), (300, A), (600, B), (900, B))], 900)
+        with st.db_open(db) as c:
+            segs, _ = st.route_segments(st.load_paths(c, "local", "t", 600))
+            assert [(st.label(s["route"]), s["from"]) for s in segs] == [("A", 300), ("B", 600)]
+            bulk = st.bulk_rows(c, st.PATH_SQL, "local", ["t"], 600, st.PATH_SEED_SQL)["t"]
+            assert len(st.route_segments(bulk)[0]) == 2
+            whole, _ = st.route_segments(st.load_paths(c, "local", "t"))
+            ev = st.target_events(c, "local", {"id": "t", "probe": "icmp", "host": "x"}, 600, 1000, rows=[], segs=whole)
+            assert [(e["from"], e["to"]) for e in ev if e["kind"] == "route"] == [("A", "B")]
+
+
+def test_a_failing_fping_leaves_the_tcp_numbers_of_its_round():
+    real_tcp, real_run = st.tcp_ping, st.run
+    try:
+        st.tcp_ping = lambda t: [7.0] * st.PINGS
+        st.run = lambda cmd, timeout: (_ for _ in ()).throw(FileNotFoundError(2, "fping"))
+        got = st.real_ping([{"id": "icmp", "host": "10.9.9.9", "probe": "icmp"},
+                            {"id": "tcp", "host": "127.0.0.1", "probe": "tcp", "port": 9}], 0)
+        assert got["tcp"] == [7.0] * st.PINGS and "icmp" not in got   # no row for the ICMP target: a gap, not loss
+    finally:
+        st.tcp_ping, st.run = real_tcp, real_run
+
+
+# verifier 4B: partial traces of one route never start a route, and chart, Events, Timeline, heatmap and /metrics agree
+def test_chart_events_timeline_ticks_and_metrics_agree_on_routes():
+    T = 1_000_000_000
+    A = [hop(1, "s0"), hop(2, "a1"), hop(3, "a2")]
+    B = [hop(1, "s0"), hop(2, "b1"), hop(3, "b2")]
+    seq = [(T + o, h) for o, h in ((0, A), (300, A), (600, [hop(1, "s0"), hop(2, None), hop(3, "b2")]), (900, B),
+                                   (1200, A), (1500, None), (1800, A))]
+    now = T + 1850
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        for ts, h in seq:
+            tr = [("local", "t", ts, json.dumps(h), st.path_key(h))] if h else []
+            st.store(db, [("local", "t", ts, 10.0, 0.0, 0.1, "[10.0]")], tr, now)
+        tgt = st.make_target("t", "g", "T", "10.0.0.9")
+        with st.db_open(db) as c:
+            d_ = st.target_detail(c, "local", tgt, 86400, now)
+            chart = [(s["label"], s["from"]) for s in d_["segments"] if s["change"]]
+            events = [(e["from"], e["to"], e["ts"]) for e in d_["events"] if e["kind"] == "route"]
+            assert chart == [("B", T + 600), ("A", T + 1200)]
+            assert sorted(events, key=lambda x: x[2]) == [("A", "B", T + 600), ("B", "A", T + 1200)]
+            b = st.board(c, ["local"], "local", [tgt], 86400, now)
+            bt = b["targets"][0]
+            width = st.BOARD_BUCKET.get(86400, 900)
+            start = (now - 86400) // width * width
+            assert bt["route_changes"] == 2 and bt["rc"] == sorted({(ts - start) // width for ts in (T + 600, T + 1200)})
+            timeline = [e for e in b["events"] if e["kind"] == "route"]
+            assert len(timeline) == 2 and all(e["from"] is None and e["to"] is None for e in timeline)   # no letter the board cannot give
+            m = st.metrics(c, ["local"], [tgt], now)
+            assert "smoketrace_route_changes_24h{" in m and m.count("} 2\n") == 1
+
+
+def test_partial_traces_of_one_route_are_no_change():
+    A = [hop(1, "s0"), hop(2, "a1"), hop(3, "a2")]
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "t.db")
+        st.init_db(db, "local")
+        seq = [(0, [hop(1, "s0"), hop(2, None), hop(3, "a2")]), (300, [hop(1, "s0"), hop(2, "a1"), hop(3, None)]), (600, A)]
+        st.store(db, [], [("local", "t", ts, json.dumps(h), st.path_key(h)) for ts, h in seq], 600)
+        with st.db_open(db) as c:
+            segs, known = st.route_segments(st.load_paths(c, "local", "t"))
+            assert len(segs) == 1 and known[0] == ["s0", "a1", "a2"]
+
+
+# verifier 4B: fping exit 4 and a missing fping leave a gap, never a loss; tcp targets need host:port
+def test_fping_exit_4_and_a_missing_fping_are_gaps_and_tcp_needs_a_port():
+    real_run = st.run
+    try:
+        st.run = lambda cmd, timeout: subprocess.CompletedProcess(cmd, 4, "", "fping: can't create socket\n")
+        pings, traces = st.probe_round([st.make_target("a", "g", "A", "10.9.9.9")], 0, st.real_ping, lambda t, ts: {})
+        assert pings is None and not any(traces.values())   # a gap: no latency for the round, never 100 % loss
+        st.run = lambda cmd, timeout: (_ for _ in ()).throw(FileNotFoundError(2, "fping"))
+        pings, _ = st.probe_round([st.make_target("a", "g", "A", "10.9.9.9")], 0, st.real_ping, lambda t, ts: {})
+        assert pings is None
+    finally:
+        st.run = real_run
+    assert st.parse_host("tcp://[2001:db8::1]:8080") == {"host": "2001:db8::1", "probe": "tcp", "port": 8080}
+    for bad in ("tcp://[::1]", "tcp://host:notaport", "tcp://host:0"):   # no usable port: refused by make_target
+        with contextlib.suppress(ValueError):
+            st.make_target("x", "g", "x", **st.parse_host(bad))
+            raise AssertionError(bad)
+
+
+# verifier 4B: the first start's gateway comes from real /proc/net/route shapes; a PPP gateway 0 is no router
+def test_first_start_gateway_from_real_route_shapes():
+    H = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+    row = "{}\t{}\t{}\t{}\t0\t0\t{}\t00000000\t0\t0\t0\n"
+    lan = H + row.format("eth0", "00000000", "0101A8C0", "0003", 100)
+    assert st.default_gateway("", "") is None and st.default_gateway(H, "") is None                 # none
+    assert str(st.default_gateway(lan, "")) == "192.168.1.1"                                              # one LAN default
+    assert str(st.default_gateway(H + row.format("wlan0", "00000000", "0201A8C0", "0003", 600) + lan, "")) == "192.168.1.1"
+    assert st.default_gateway(H + row.format("eth0", "00000000", "0100AC11", "0003", 0), "") is None   # Docker bridge
+    assert st.default_gateway(H + row.format("eth0", "00000000", "08080808", "0003", 0), "") is None   # public VPS router
+    assert st.default_gateway(H + row.format("ppp0", "00000000", "00000000", "0001", 0), "") is None   # PPP, no gateway
+    assert st.default_gateway(H + row.format("ppp0", "00000000", "00000000", "0003", 0), "") is None   # PPP, gateway 0
+    assert st.example_targets("[LAN]\nRouter = 192.168.1.1\n\n[X]\nA = 1.1.1.1\n", "", "") == "[X]\nA = 1.1.1.1\n"
+
+
+
+# verifier 4B: a hostile SmokePing config gives the same target ids on every read, and same names in two groups stay apart
+def test_hostile_smokeping_config_keeps_its_target_ids():
+    text = ("# comment\n*** Targets ***\nprobe = FPing\n+ Office\ntitle = \"quoted\" Zürich [a] = b\n"
+            "++ Dup\nhost = 10.0.0.1\n+ Other\n++ Dup\nhost = 10.0.9.9\n+ Long\n"
+            "++ Long_" + "x" * 150 + "\nhost = 192.0.2.5\n++ Cont \\\n   lined\nhost = 192.0.2.6\n")
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Path(d, "config")
+        cfg.write_text(text, encoding="utf-8")
+        files = []
+        first = st.smokeping_targets(st.parse_smokeping(st.read_smokeping_config(cfg, files)[0]))
+        second = st.smokeping_targets(st.parse_smokeping(st.read_smokeping_config(cfg, files)[0]))
+    assert [t["id"] for t in first] == [t["id"] for t in second]
+    dups = [t for t in first if t["name"] == "Dup"]
+    assert len({t["id"] for t in dups}) == 2
+    cont = [t for t in first if t["name"].startswith("Cont")]
+    assert len(cont) == 1 and cont[0]["host"] == "192.0.2.6"      # a continued node line keeps its own host
+    assert all(len(t["name"]) <= 120 and "[" not in t["name"] and "=" not in t["name"] for t in first)
+
 
 
 def test_old_database_is_upgraded():
@@ -3510,10 +3640,10 @@ def test_board_matches_the_old_reads_on_demo_data():
     old_text = {st.PING_SQL: "SELECT ts, median, loss, jitter FROM ping WHERE source=? AND target=? AND ts>=? ORDER BY ts",
                 st.PATH_SQL: "SELECT ts, path FROM path WHERE source=? AND target=? AND ts>=? ORDER BY ts"}
 
-    def one_per_target(db, sql, src, tids, since):
+    def one_per_target(db, sql, src, tids, since, seed=None):
         out = {}
         for tid in tids:
-            rows = db.execute(old_text[sql], (src, tid, since)).fetchall()
+            rows = db.execute(old_text[sql], (src, tid, since)).fetchall() if not seed else st.load_paths(db, src, tid, since)
             if rows:
                 out[tid] = [tuple(r) for r in rows]
         return out
