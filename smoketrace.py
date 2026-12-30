@@ -1323,7 +1323,8 @@ def route_segments(traces):
                 i = len(known) - 1
             if i != cur:
                 segs.append({"route": i, "from": ts, "to": ts})
-            if fuller(known[i], p):      # a partial trace never overwrites a fuller one of the same route
+            # a partial trace never overwrites a fuller one of its route, nor an undecided one the route it is not
+            if same_route(known[i], p) and fuller(known[i], p):
                 known[i] = p
         segs[-1]["to"] = ts
     for a, b in zip(segs, segs[1:]):
@@ -1642,7 +1643,8 @@ def transient(e):
     """A lock that a moment later may be free (SQLite busy; MariaDB deadlock, lock wait timeout) or a connection
     dropped under us (MariaDB gone away, lost): another try, with a new connection, can get past it."""
     code = (e.args or (None,))[0]
-    return code in (1205, 1213, 2006, 2013) or getattr(e, "sqlite_errorcode", 0) & 0xFF == 5     # 5: SQLITE_BUSY
+    return code in (1205, 1213, 2006, 2013) or (isinstance(e, sqlite3.OperationalError)      # no error code in 3.10
+                                                and "database is locked" in str(e))
 
 
 def with_retry(fn, tries=5):
@@ -2186,7 +2188,7 @@ def run_listener(listen, token, ping_fn, trace_fn):
                         state["backlog"].popleft()      # the server has these: drop them only now
                     # a round stamped ahead of this clock was stamped by a clock that was wrong: it is dropped, not
                     # sent (the server would never take it, and it would hold back the rounds behind it)
-                    kept = deque(e for e in state["backlog"] if e[0] <= int(time.time()) + STEP)
+                    kept = deque((e for e in state["backlog"] if e[0] <= int(time.time()) + STEP), maxlen=AGENT_BACKLOG)
                     if len(kept) < len(state["backlog"]):
                         log(f"dropped {len(state['backlog']) - len(kept)} round(s) stamped ahead of this clock")
                     state["backlog"] = kept

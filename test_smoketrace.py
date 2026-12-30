@@ -1470,6 +1470,14 @@ def test_a_pulled_batch_checks_alerts_after_each_round():
             agent_srv.server_close()
 
 
+def test_a_trace_that_fits_two_other_routes_does_not_rewrite_the_current_one():
+    keys = [",".join(p) for p in (("1.1.1.1", "2.2.2.2", "3.3.3.3"), ("1.1.1.1", "2.2.2.2", "4.4.4.4"),
+                                  ("1.1.1.1", "9.9.9.9"), ("1.1.1.1", "2.2.2.2"))]
+    segs, known = st.route_segments([(300 * i, k) for i, k in enumerate(keys)])
+    assert [s["route"] for s in segs] == [0, 1, 2]
+    assert known[2] == st.split_path(keys[2]), known
+
+
 def test_backlogs_hold_each_round_as_the_bytes_it_is_sent_as():
     """Both backlogs keep a round as compact JSON bytes. A push sends them with the clock spliced in, and a pull
     answer joins them: the wire bytes contain the round exactly as stored, never a second encoding of it."""
@@ -1552,6 +1560,8 @@ def test_a_pull_agents_first_round_waits_for_its_targets():
     ticks, orig = [], st.every_round
     st.every_round = lambda fn: ticks.append(fn)
 
+    keep, st.AGENT_BACKLOG = st.AGENT_BACKLOG, 3
+
     def ask():
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/agent/pull", headers={
             "Authorization": "Bearer pull-" + TOKEN, "Content-Type": "application/json"},
@@ -1578,8 +1588,11 @@ def test_a_pull_agents_first_round_waits_for_its_targets():
         assert not first.is_alive()
         rounds = ask()["rounds"]
         assert [r["ts"] for r in rounds] == [ts], rounds
+        for k in range(5, 0, -1):                               # the server is away: only the newest rounds are kept
+            ticks[0](ts - k * st.STEP)
+        assert len(ask()["rounds"]) == 3, "the backlog has no bound once the server has asked"
     finally:
-        st.every_round = orig
+        st.every_round, st.AGENT_BACKLOG = orig, keep
 
 
 def test_import_rrd_keeps_every_row_at_smokepings_step_and_leaves_no_gap_in_rounds():
@@ -3420,6 +3433,7 @@ def test_transient_errors_are_retried_and_others_are_not():
             holder.rollback()
             holder.close()
     assert st.transient(Exception(1213, "deadlock"))
+    assert st.transient(st_err("database is locked"))     # as Python 3.10 gives it: no error code
     assert not st.transient(Exception(1064, "syntax error"))
     tries = []
 
