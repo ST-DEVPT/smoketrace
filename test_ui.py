@@ -612,7 +612,7 @@ with sync_playwright() as p:
       return [same, arity]; })()""")
     check("both languages have the same keys, with the same arguments", r == [True, []], r)
     gone = ["degraded", "degradedS", "latencyS", "worst", "vantage", "lastRound", "routeChanged", "cAge", "cHop", "sKind", "worstAt", "rmapNow", "rmapBefore", "groupCell"]
-    check("no key nothing reads is left", not any(k in I18N.get("en", {}) for k in gone) if False else ev(f"{json.dumps(gone)}.every(k => !(k in I18N.en) && !(k in I18N.pt))"))
+    check("no key nothing reads is left", ev(f"{json.dumps(gone)}.every(k => !(k in I18N.en) && !(k in I18N.pt))"))
     check("one target is answered in the singular", ev("[I18N.en.fBad(1, 5), I18N.en.fClear(1, '')]") == ["<b>1 of 5 targets needs attention.</b>", "The target answers normally."])
     check("the Portuguese singular agrees too", ev("[I18N.pt.fBad(1, 5), I18N.pt.fClear(1, '')]") == ["<b>1 de 5 alvos precisa de atenção.</b>", "O alvo responde normalmente."])
     msg = ev("I18N.pt.httpErr(500)")

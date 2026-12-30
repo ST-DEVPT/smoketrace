@@ -2052,9 +2052,6 @@ def test_one_address_holds_only_so_many_connections():
 def test_a_private_proxy_that_is_not_trusted_is_not_locked_out_for_long():
     """Every user behind a Docker-bridge proxy shares its address: a wrong password there costs one second, not 30."""
     assert st.login_block(10, flat=True) == 1 and st.login_block(10) == 30
-    import email.message
-    import types
-    h = email.message.Message()
     assert st.ipaddress.ip_address("172.17.0.1").is_private and not st.trusted("172.17.0.1")
 
 
@@ -3880,7 +3877,6 @@ def test_many_agents_push_at_once():
 
 def test_a_board_made_under_an_old_config_is_not_kept():
     """A config applied while a board is made clears the cache first: that board must not land after the clear."""
-    import gzip
     with tempfile.TemporaryDirectory() as d:
         db = new_db(d, "gen.db")
         st.init_db(db, "local")
