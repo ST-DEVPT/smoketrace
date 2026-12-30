@@ -18,9 +18,8 @@ services:
     restart: unless-stopped
     network_mode: host
     pids_limit: 512               # an agent sends no alerts, so it needs fewer threads than a server
-    # mem_limit: 1g               # measured: 288 rounds held as Python objects take 420 MB at 139 traces of
-    #                             # 15 hops, 1.3 GB at 555 traces. A lower limit kills the agent in a long
-    #                             # outage. Use 2g at TRACE_PARALLEL=64.
+    # mem_limit: 1g               # a day without the server is 288 rounds kept in memory: about 70 MB at 139 targets
+    #                             # with 15-hop traces, 270 MB at 555, plus what the mtr processes use (not measured)
     logging:
       options: {max-size: 10m, max-file: "3"}
     environment:

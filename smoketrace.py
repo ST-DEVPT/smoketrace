@@ -2311,27 +2311,35 @@ def last_trace(db, src, tid):
 BULK_CHUNK = 100            # targets per "target IN (...)" read: one statement per chunk, not per target
 PING_SQL = "SELECT target, ts, median, loss, jitter FROM ping WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
 PATH_SQL = "SELECT target, ts, path FROM path WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
-# the last route before a window, for a chunk of targets in one statement: the targets are a derived table, so each
-# one is a seek on the key (the MAX), not a scan of its history (a bulk IN with a correlated MAX scanned it: 2 s a chunk)
-PATH_SEED_SQL = ("SELECT k.tid, p.ts, p.path FROM ({}) k JOIN path p ON p.source=? AND p.target=k.tid "
-                 "AND p.ts=(SELECT MAX(q.ts) FROM path q WHERE q.source=? AND q.target=k.tid AND q.ts<?) ORDER BY k.tid")
+# the last route before a window, one target's part: a chunk's parts go in one statement, each a seek on the key (an IN with
+# a correlated MAX scanned every target's history: 2 s a chunk)
+PATH_SEED_SQL = "SELECT * FROM (SELECT target, ts, path FROM path WHERE source=? AND target=? AND ts<? ORDER BY ts DESC LIMIT 1) s{}"
+
+
+REST = itemgetter(slice(1, None))        # a row without its first column
 
 
 def bulk_rows(db, sql, src, tids, since, seed=None):
     """{target: [row without the target]} for many targets, a statement per BULK_CHUNK targets. Targets with no
-    rows are missing from the result. seed: a SQL taking the chunk's targets (as a derived table {}), then (source, source,
-    since), returning each target's last row before since (as load_paths does); it is put first."""
+    rows are missing from the result. seed: one target's SQL for its last row before since (as load_paths reads it),
+    taking (source, target, since); that row is put first."""
     out = {}
     for i in range(0, len(tids), BULK_CHUNK):
         chunk = tids[i:i + BULK_CHUNK]
         marks = ",".join("?" * len(chunk))
         if seed:
-            union = " UNION ALL ".join(["SELECT ? AS tid"] * len(chunk))
-            for tid, ts, path in db.execute(seed.format(union), (*chunk, src, src, since)).fetchall():
+            parts = " UNION ALL ".join(seed.format(k) for k in range(len(chunk)))
+            for tid, ts, path in db.execute(parts, [v for tid in chunk for v in (src, tid, since)]).fetchall():
                 out[tid] = [(ts, path)]
+        if len(chunk) == 1:              # nothing to group: the database leaves the target out, no copy of each row here
+            one = sql.replace("SELECT target, ", "SELECT ").replace("ORDER BY target, ts", "ORDER BY ts").format("?")
+            rows = db.execute(one, (src, chunk[0], since)).fetchall()
+            if rows:
+                out.setdefault(chunk[0], []).extend(rows)
+            continue
         rows = db.execute(sql.format(marks), (src, *chunk, since)).fetchall()
         for tid, group in itertools.groupby(rows, key=itemgetter(0)):
-            out[tid] = out.get(tid, []) + [r[1:] for r in group]
+            out.setdefault(tid, []).extend(map(REST, group))      # C, not a loop: a week of 500 targets is millions of rows
     return out
 
 
@@ -2547,6 +2555,8 @@ def board(db, sources, src, targets, rng, now, seen=None):
 
     def per_chunk():          # the reads of BULK_CHUNK targets at a time: one chunk in memory, not the whole site
         size = max(5, BULK_CHUNK * 86400 // max(rng, 86400) // 4)   # rows per read, not targets: 25 at 24 h, 5 at 7 d (peak 50 -> 31 MB)
+        if rng > 86400 and isinstance(db, sqlite3.Connection):
+            size = 1              # no network to save on: a target at a time costs less than sorting the rows out here
         for i in range(0, len(mine), size):
             chunk = mine[i:i + size]
             tids = [t["id"] for t in chunk]

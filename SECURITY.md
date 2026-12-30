@@ -75,7 +75,7 @@ off the open internet, or put it behind HTTPS and a sign-in of your own.
 
 ## Alerts and the updater
 
-- Alerts go to the channels you configure. An alert that fails with `429` or `5xx` is tried again up to three times,
+- Alerts go to the channels you configure. An alert that fails with `429` or `5xx` is tried up to three times in all,
   waiting for `Retry-After` (at most 60 seconds, 5 seconds when it is absent). Text is cut to each channel's limit.
 - `UPDATE_URL` is called with `UPDATE_TOKEN` as a bearer token, and never follows a redirect. The Update button needs
   `PASSWORD` and a sign-in, since it restarts the server. smoketrace is never given the Docker socket.

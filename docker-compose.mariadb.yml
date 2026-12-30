@@ -26,8 +26,8 @@ services:
     restart: unless-stopped
     network_mode: host            # traceroutes start at your real gateway, not at Docker's bridge
     pids_limit: 2048              # threads count too: about 110 at the defaults, about 300 at TRACE_PARALLEL=64
-    # mem_limit: 1g               # measured: a board of 555 targets peaks at 3.9 MB; five sites and three ranges about
-    #                             # 70 MB. mtr memory is not measured yet: use 2g at TRACE_PARALLEL=64. Off by default.
+    # mem_limit: 1g               # measured with 500 targets at 4 sites: about 100 MB while boards are built. mtr's
+    #                             # own memory is not measured: use 2g at TRACE_PARALLEL=64. Off by default.
     depends_on:
       mariadb: {condition: service_healthy}
     volumes:

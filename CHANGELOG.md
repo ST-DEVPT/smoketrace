@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## [0.18.0] - 2026-12-29
+## [0.18.0] - 2026-12-30
 
 **Before you upgrade**
 
@@ -45,12 +45,13 @@ are on the server and apply to every agent, old or new.
 
 - **Sign-out works.** It is a form that posts to the server, and the session is refused from then on, also after a
   restart. Sign-in from another site is refused.
-- **Sign-in is limited per address.** A wrong password costs a growing wait, up to 30 seconds. An IPv6 `/64` counts
-  as one address. Behind a proxy, set `TRUSTED_PROXIES` to the proxy's network: its `X-Forwarded-For` and
+- **Sign-in is limited per address.** A wrong password costs a growing wait, up to 30 seconds (one second for an address
+  on your own network). An IPv6 `/64` counts as one address. Behind a proxy, set `TRUSTED_PROXIES` to the proxy's network: its `X-Forwarded-For` and
   `X-Forwarded-Proto` headers are believed only from there.
 - **Requests are bounded.** A connection that sends nothing is closed after 30 seconds. Each route has a limit
-  on its body size, and a refused request is answered before its body is read. A busy agent is not starved by the
-  page: agents always get a thread, and one address holds at most 32 connections unless it is a trusted proxy.
+  on its body size, and a refused request is answered before its body is read. Viewers have
+  a limit of their own that leaves room for agents, and one address holds at most 32 connections unless it is a
+  trusted proxy. Several addresses together can still fill the server; an idle connection is closed after 30 seconds.
 - **No token is sent to a redirect.** Requests that carry a token (agents, the updater) do not follow
   redirects, and their reads are bounded.
 - **The page runs only its own scripts.** Its inline scripts are allowed by hash, and nothing else, so an injected
@@ -68,11 +69,15 @@ are on the server and apply to every agent, old or new.
 - **Routes are not changed by outages.** A traceroute cut short, or an outage on the route, is not a route change.
   A rate-limited hop is blamed only when the round's pings were lost too.
 - **One bad target does not blank the rest.** An unresolvable TCP or DNS name no longer stops the latency of every
-  target. A typo in `targets.ini` keeps the last good configuration running. A failing `fping` (no raw sockets)
+  target, and a missing or stuck `fping` no longer loses the round's TCP and DNS numbers. A typo in `targets.ini` keeps the last good configuration running. A failing `fping` (no raw sockets)
   does not mark every ICMP target down.
 - **Targets and SmokePing.** A target's edit is checked as a whole before it is saved; a warning above the critical
   loss is refused. SmokePing labels with brackets, `=` or long titles no longer break `targets.json` on the next
   start. Comments and line continuations in SmokePing's config no longer corrupt the node before them.
+- **Names are plain text.** The page refuses control and right-to-left override characters in names; in files they
+  become a space.
+- **Route counts agree.** The board, Events, the chart and `/metrics` count the same route changes, also one right
+  after a period begins.
 - **IPv6 works.** `::1`, `[::1]` and `dns://[...]` are accepted, and `icmp6://` targets are measured over IPv6.
 - **DNS probes** have one fixed deadline and unpredictable query ids.
 - **The page on a phone and with a keyboard.** The chart and the heatmap scrub with a finger; the readout stays on
@@ -82,8 +87,9 @@ are on the server and apply to every agent, old or new.
 - **A faster overview.** Canvases are not redrawn from scratch on every frame.
 - **Portuguese.** Decimal commas everywhere, singular forms where they are due, and the page's HTTP error
   messages in Portuguese. The server's own validation messages are still in English.
-- **Boards read in chunks.** Boards, the overview and `/metrics` read the database a hundred targets at a time, so
-  `all` with many sites sends far fewer queries. A stopped site's metrics keep only its status and last round.
+- **Boards read in chunks.** Boards, the overview and `/metrics` read the database in groups of targets, so `all` with
+  many sites sends far fewer queries and never holds a whole site's history in memory. A stopped
+  site's metrics keep only its status and last round.
 - **Agents with a wrong clock.** An agent on this version whose clock is a round or more off has its rounds moved to the
   right time, and the log says by how much. A clock that once ran ahead no longer stops a pulled agent's rounds, and a
   round the server could not store is fetched again.
