@@ -2923,17 +2923,17 @@ def test_board_reads_in_bulk():
         targets = [target(f"t{i:03d}") for i in range(250)]
         st.Handler.sources, st.Handler.targets = sources, targets
         now = seeded_fleet(db, sources, targets, 12)
-        chunks = math.ceil(len(targets) / 100)          # the chunk size the reads use
+        chunks = math.ceil(len(targets) / 25)           # the chunk size the reads use at 24 h: BULK_CHUNK / 4 (memory)
         saved = getattr(st, "BULK_CHUNK", 100)
         try:
             with st.db_open(db) as c:
                 one = Counting(c)
                 st.board(one, sources, "local", targets, 86400, now)
-                assert one.calls <= 4 * chunks + 12, one.calls               # its pings and routes, and two sites' 24 h
+                assert one.calls <= 5 * chunks + 12, one.calls               # its pings, seeds and routes, and two sites' 24 h
                 st.BOARD_CACHE.clear()
                 counted = Counting(c)
                 merged = st.Handler.fresh_board(counted, st.ALL, 86400, now)[0]
-                assert counted.calls <= len(sources) * 4 * chunks + 30, counted.calls
+                assert counted.calls <= len(sources) * 5 * chunks + 30, counted.calls
                 st.BOARD_CACHE.clear()
                 st.BULK_CHUNK = 1                                             # one statement per target: the old reads
                 per_target = st.Handler.fresh_board(c, st.ALL, 86400, now)[0]

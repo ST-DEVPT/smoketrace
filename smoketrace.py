@@ -2514,7 +2514,7 @@ def board(db, sources, src, targets, rng, now, seen=None):
     mine = [t for t in targets if src in probers(t, sources)]
 
     def per_chunk():          # the reads of BULK_CHUNK targets at a time: one chunk in memory, not the whole site
-        size = max(20, BULK_CHUNK * 86400 // max(rng, 86400))     # a week's rows are seven times a day's: fewer targets
+        size = max(5, BULK_CHUNK * 86400 // max(rng, 86400) // 4)   # rows per read, not targets: 25 at 24 h, 5 at 7 d (peak 50 -> 31 MB)
         for i in range(0, len(mine), size):
             chunk = mine[i:i + size]
             tids = [t["id"] for t in chunk]
