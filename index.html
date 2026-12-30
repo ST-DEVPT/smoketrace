@@ -1035,7 +1035,7 @@ function renderSide() {
   };
   const nodeHtml = n => {
     const kids = [...n.kids.values()].sort(byWorst), open = S.open.has(n.path) || cur?.startsWith(n.path + " / ");
-    return `<div><button class="node" data-g="${esc(n.path)}" aria-current="${cur === n.path}">
+    return `<div><button class="node" data-g="${esc(n.path)}" aria-current="${cur === n.path}" ${kids.length ? `aria-expanded="${open}"` : ""}>
         <span class="chev ${open ? "open" : ""}" ${kids.length ? `data-tog="${esc(n.path)}"` : 'style="visibility:hidden"'}>${CHEV}</span>
         <span class="nm">${esc(n.name)}</span>${ct(n.items)}</button>
       ${kids.length && open ? `<div class="kids">${kids.map(nodeHtml).join("")}</div>` : ""}</div>`;
@@ -1438,7 +1438,7 @@ function mainView(list) {
 }
 function heatLegend() {
   const items = S.mode === "latency" ? [["--lat-0", t("usual")], ["--lat-1", "×1.5"], ["--lat-2", "×2.5"]]
-    : S.mode === "loss" ? [["--cell-ok", "0 %"], ["--cell-warn", `< ${S.b.loss_crit} %`], ["--cell-crit", `≥ ${S.b.loss_crit} %`], ["--cell-down", "100 %"]]
+    : S.mode === "loss" ? [["--cell-ok", "0 %"], ["--cell-warn", `< ${dec(String(S.b.loss_crit))} %`], ["--cell-crit", `≥ ${dec(String(S.b.loss_crit))} %`], ["--cell-down", "100 %"]]
     : [["--cell-ok", t("ok")], ["--cell-warn", t("warn")], ["--cell-crit", t("crit")], ["--cell-down", t("down")]];
   return `<span class="legend">${items.map(([c, l]) => `<span><i style="--c:var(${c})"></i>${esc(l)}</span>`).join("")}
     <span><i class="dash"></i>${t("noDataCell")}</span><span><i class="tick"></i>${t("routeTick")}</span></span>`;
@@ -1872,7 +1872,7 @@ function renderDetail() {
   $("#legend").innerHTML = `<span><i class="lg-line" style="--c:var(--accent)"></i>${t("cMedian")}${others.length ? ` · ${esc(d.source)}` : ""}</span>
     ${others.map((s, k) => `<span><i class="lg-line" style="--c:var(--src-${Math.min(k + 2, 3)})"></i>${esc(s.name)}</span>`).join("")}
     <span><i class="lg-smoke"></i>${t("smoke", d.pings)}</span>
-    <span><i class="lg-sq" style="--c:var(--cell-warn)"></i>${esc(t("lossLt", d.loss_crit + NB + "%"))}</span><span><i class="lg-sq" style="--c:var(--cell-crit)"></i>≥ ${d.loss_crit}${NB}%</span>
+    <span><i class="lg-sq" style="--c:var(--cell-warn)"></i>${esc(t("lossLt", dec(String(d.loss_crit)) + NB + "%"))}</span><span><i class="lg-sq" style="--c:var(--cell-crit)"></i>≥ ${dec(String(d.loss_crit))}${NB}%</span>
     ${routes.length ? `<span>${t("routesL")} ${routes.map(s => rb(s.label, s.route)).join(" ")}</span>` : ""}`;
   favicon(); drawChart(); renderTrace(); renderHops(); renderEvents();
   if ($("#rawd").open) renderRaw();
@@ -2716,12 +2716,26 @@ view.addEventListener("focusout", e => { if (e.target.id === "chart") setHover(n
 view.addEventListener("toggle", e => { if (e.target.id === "rawd" && e.target.open) renderRaw(); }, true);
 let qTimer = 0;
 $("#q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => setFilters(f => { f.q = e.target.value; }), 150); });
+// the chevron is not a control of its own: the arrow keys on a group open and close it, as in a tree
+$("#tree").addEventListener("keydown", e => {
+  const node = e.target.closest("button.node[data-g]"), g = node?.dataset.g, want = e.key === "ArrowRight" ? true : e.key === "ArrowLeft" ? false : null;
+  if (!node || want === null || !node.querySelector("[data-tog]") || S.open.has(g) === want) return;
+  want ? S.open.add(g) : S.open.delete(g);
+  store.set("treeOpen", JSON.stringify([...S.open]));
+  renderSide();
+  $(`#tree button.node[data-g="${CSS.escape(g)}"]`)?.focus();
+  e.preventDefault();
+});
 $("#tdlg").addEventListener("close", () => { TG.edit = null; });
 $("#tdlg").addEventListener("click", e => { if (e.target.id === "tdlg") closeEditor(); });   // the backdrop
 $("#udlg").addEventListener("click", e => { if (e.target.id === "udlg") $("#udlg").close(); });
 document.addEventListener("keydown", e => {
   if ($("dialog[open]")) return;       // any open dialog has the keys: its own Escape closes it
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+  // an inline form (a target on the targets page, a site or the Add-site panel) is left with Escape, whatever has focus
+  if (e.key === "Escape" && $("#tform") && S.tpage === "targets") { closeEditor(); return; }
+  if (e.key === "Escape" && (SI.edit || SI.add) && S.tpage === "sites") { SI.edit = SI.add = null; renderSites(); return; }
+  if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); $("#menuBtn").setAttribute("aria-expanded", "false"); $("#menuBtn").focus(); return; }
   if (e.key === "/" && !typing) { e.preventDefault(); $("#q").focus(); }
   else if (e.key === "Escape" && typing) $("#q").blur();
   else if (e.key === "Escape" && S.id) toOverview();
