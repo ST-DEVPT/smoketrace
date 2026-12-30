@@ -552,6 +552,8 @@ def default_gateway(route, own=""):
             gw, metric = ipaddress.IPv4Address(bytes.fromhex(f[2])[::-1]), int(f[6])     # little-endian hex
         except ValueError:
             continue
+        if gw.is_unspecified:            # a PPP link with gateway 0.0.0.0 has no router to watch
+            continue
         if best is None or metric < best[0]:
             best = (metric, gw)
     if best is None or not best[1].is_private:

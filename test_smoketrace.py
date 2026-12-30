@@ -958,6 +958,22 @@ def test_fping_exit_4_and_a_missing_fping_are_gaps_and_tcp_needs_a_port():
             raise AssertionError(bad)
 
 
+# verifier 4B: the first start's gateway comes from real /proc/net/route shapes; a PPP gateway 0 is no router
+def test_first_start_gateway_from_real_route_shapes():
+    H = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+    row = "{}\t{}\t{}\t{}\t0\t0\t{}\t00000000\t0\t0\t0\n"
+    lan = H + row.format("eth0", "00000000", "0101A8C0", "0003", 100)
+    assert st.default_gateway("", "") is None and st.default_gateway(H, "") is None                 # none
+    assert str(st.default_gateway(lan, "")) == "192.168.1.1"                                              # one LAN default
+    assert str(st.default_gateway(H + row.format("wlan0", "00000000", "0201A8C0", "0003", 600) + lan, "")) == "192.168.1.1"
+    assert st.default_gateway(H + row.format("eth0", "00000000", "0100AC11", "0003", 0), "") is None   # Docker bridge
+    assert st.default_gateway(H + row.format("eth0", "00000000", "08080808", "0003", 0), "") is None   # public VPS router
+    assert st.default_gateway(H + row.format("ppp0", "00000000", "00000000", "0001", 0), "") is None   # PPP, no gateway
+    assert st.default_gateway(H + row.format("ppp0", "00000000", "00000000", "0003", 0), "") is None   # PPP, gateway 0
+    assert st.example_targets("[LAN]\nRouter = 192.168.1.1\n\n[X]\nA = 1.1.1.1\n", "", "") == "[X]\nA = 1.1.1.1\n"
+
+
+
 def test_old_database_is_upgraded():
     with tempfile.TemporaryDirectory() as d:
         db = Path(d, "old.db")
