@@ -56,12 +56,14 @@ are on the server and apply to every agent, old or new.
 - **The page runs only its own scripts.** Its inline scripts are allowed by hash, and nothing else, so an injected
   script does not run.
 - **Writes survive a busy database.** Writes retry when the database is locked
-  (SQLite and MariaDB). Stopping with Ctrl-C or `SIGTERM` finishes the store in progress and checkpoints the
+  (SQLite and MariaDB). Stopping with Ctrl-C or `SIGTERM` finishes the store in progress, waits up to 5 s for an alert
+  being sent, and checkpoints the
   database. Old rows are pruned in the background, in short windows, not during a round. An upgrade of an old
   SQLite database is one transaction.
 - **Alerts are steadier.** A status change is alerted when the last two stored rounds agree, so a single blip is
-  not. After a restart an outage is neither repeated nor lost. Alerts go through one queue and one sender;
-  Discord and ntfy text is cut to their limits; a `429` or a `5xx` answer is retried up to three times. A release
+  not. After a restart an outage is not repeated. An alert is sent after its state is saved, so one still queued when
+  the process is killed, or unsent when the 5 s stop ends, is not sent. Alerts go through one queue and one sender;
+  Discord and ntfy text is cut to their limits; a `429` or a `5xx` answer gets up to three tries in all. A release
   is marked as alerted only once its alert is queued. A hop is blamed for loss only when the round lost pings.
 - **Routes are not changed by outages.** A traceroute cut short, or an outage on the route, is not a route change.
   A rate-limited hop is blamed only when the round's pings were lost too.

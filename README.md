@@ -283,7 +283,9 @@ carries what you would look up first:
 > Seen from porto: OK
 
 A non-down change waits up to `ALERT_COOLDOWN` (15 minutes by default) before a second alert about the same target.
-Going down and recovering are never held back. Alerts that fail are retried up to three times. The webhook's
+Going down and recovering are never held back. A `429` or a `5xx` answer is tried up to three times in all (a
+`Retry-After` of more than a minute counts as a minute); an alert that is still unsent when the process is killed, or
+when the 5 s stop ends, is not sent, and it is not sent again after a restart. The webhook's
 status events also carry `previous`, the status before.
 
 `ALERT_ROUTES: "0"` keeps route changes out of the alerts (useful where load-balanced paths take turns).
