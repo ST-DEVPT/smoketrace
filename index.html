@@ -445,7 +445,7 @@ dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
   #report svg text { font-size: 8pt; }
   #report h1, #report h2 { break-after: avoid; }
   #report thead { display: table-header-group; }
-  #report .chart, #report .fig, #report ul { break-inside: avoid; }
+  #report .chart, #report .fig, #report ul, #report .tail { break-inside: avoid; }
   #report table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
   #report th, #report td { padding: 3pt 5pt; text-align: left; vertical-align: top; border-bottom: .5pt solid #c7c2b6; }
   #report th.n, #report td.n { text-align: right; font-family: "Plex Mono", monospace; }
@@ -2491,9 +2491,10 @@ function reportHtml(M, ticket) {
     <div class="chart">${svgChart(G, P)}</div>
     <h2>${e(t("route"))}</h2>
     ${tbl(HOP_HEAD(), hopRows(M).map(r => [r.ttl, ...r.cells]), [0, 4, 5, 7])}
+    <div class="tail">
     <h2>${e(t("sitesNav"))}</h2>
     ${tbl(sites.head, sites.rows)}
-    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))}${M.privacy ? ` · ${e(t("xPrivOn"))}` : ""}</p>`;
+    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))}${M.privacy ? ` · ${e(t("xPrivOn"))}` : ""}</p></div>`;
 }
 
 // ---------- text for a ticket, and the data as files ----------
