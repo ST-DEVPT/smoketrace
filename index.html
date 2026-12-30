@@ -435,7 +435,7 @@ dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
   body > :not(#report) { display: none !important; }
   #report { display: block; color: #171717; background: #fff; font: 10.5pt/1.4 Archivo, Helvetica, Arial, sans-serif; }
   #report h1 { margin: 0 0 4pt; font-size: 19pt; font-weight: 500; }
-  #report h2 { margin: 14pt 0 6pt; padding-bottom: 3pt; border-bottom: .5pt solid #8a867d; font-size: 12pt; font-weight: 600; }
+  #report h2 { margin: 10pt 0 4pt; padding-bottom: 3pt; border-bottom: .5pt solid #8a867d; font-size: 12pt; font-weight: 600; }
   #report p { margin: 3pt 0; }
   #report ul { margin: 4pt 0; padding-left: 16pt; }
   #report .fig { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8pt; margin: 10pt 0; }
@@ -448,10 +448,10 @@ dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
   #report thead { display: table-header-group; }
   #report .chart, #report .fig, #report ul, #report .tail { break-inside: avoid; }
   #report table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
-  #report th, #report td { padding: 3pt 5pt; text-align: left; vertical-align: top; border-bottom: .5pt solid #c7c2b6; }
+  #report th, #report td { padding: 2pt 5pt; text-align: left; vertical-align: top; border-bottom: .5pt solid #c7c2b6; }
   #report th.n, #report td.n { text-align: right; font-family: "Plex Mono", monospace; }
   #report tr { break-inside: avoid; } #report th, #report td { height: auto; white-space: normal; background: none; color: #171717; } #report thead th { position: static; color: #3d3b36; border-bottom: .5pt solid #8a867d; }
-  #report .foot { margin-top: 12pt; font-size: 8.5pt; color: #3d3b36; }
+  #report .foot { margin-top: 7pt; font-size: 8.5pt; color: #3d3b36; }
 }
 </style>
 </head>
@@ -607,7 +607,7 @@ const I18N = {
     xPrivOff: "Off: this shows private addresses (10.x, 172.16.x, 192.168.x, 100.64.x and the like), their reverse names, and each site's public address and place. Share it only with people who should see them.",
     xTicket: "Ticket or circuit number (optional)", xTicketNo: "Ticket or circuit", xMdTitle: "Markdown for a ticket", xMdHint: "If copying does not work on this address, select the text and copy it with Ctrl+C.",
     xDl: "Download Markdown", xNoTrace: "Needs a traceroute on this page first.", xHidden: "address hidden", xPrivate: "private hop",
-    xSiteN: n => `Site ${n}`, xGroupN: n => `Group ${n}`, xTarget: "Target", xSince: "Loss since", xNoLoss: "no loss", xAvgLoss: "averaged over the period", xOk: "sites OK",
+    xSiteN: n => `Site ${n}`, xGroupN: n => `Group ${n}`, xTarget: "Target", xSince: "Loss since", xNoLoss: "none now", xAvgLoss: "averaged over the period", xOk: "sites OK",
     xLossAt: (n, rest) => `Loss starts at hop ${n}${rest}`, xHop1: p => `Hop 1 loss: ${p}`,
     xRateLimit: "Loss on one middle hop alone is ICMP rate-limiting: the hops after it lose nothing.",
     xNoOrigin: "There is loss, but the traceroute does not show where it starts.",
@@ -736,7 +736,7 @@ const I18N = {
     xPrivOff: "Desligado: mostra endereços privados (10.x, 172.16.x, 192.168.x, 100.64.x e semelhantes), os seus nomes inversos e o endereço público e o sítio de cada local. Partilhe só com quem deve ver.",
     xTicket: "Número do ticket ou do circuito (opcional)", xTicketNo: "Ticket ou circuito", xMdTitle: "Markdown para um ticket", xMdHint: "Se a cópia não funcionar neste endereço, selecione o texto e copie com Ctrl+C.",
     xDl: "Transferir Markdown", xNoTrace: "Precisa primeiro de um traceroute nesta página.", xHidden: "endereço oculto", xPrivate: "salto privado",
-    xSiteN: n => `Local ${n}`, xGroupN: n => `Grupo ${n}`, xTarget: "Alvo", xSince: "Perda desde", xNoLoss: "sem perda", xAvgLoss: "média do período", xOk: "locais OK",
+    xSiteN: n => `Local ${n}`, xGroupN: n => `Grupo ${n}`, xTarget: "Alvo", xSince: "Perda desde", xNoLoss: "nenhuma agora", xAvgLoss: "média do período", xOk: "locais OK",
     xLossAt: (n, rest) => `A perda começa no salto ${n}${rest}`, xHop1: p => `Perda no salto 1: ${p}`,
     xRateLimit: "Perda só num salto do meio é limitação de ICMP: os saltos seguintes não perdem nada.",
     xNoOrigin: "Há perda, mas o traceroute não mostra onde começa.",
