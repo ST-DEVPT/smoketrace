@@ -974,6 +974,26 @@ def test_first_start_gateway_from_real_route_shapes():
 
 
 
+# verifier 4B: a hostile SmokePing config gives the same target ids on every read, and same names in two groups stay apart
+def test_hostile_smokeping_config_keeps_its_target_ids():
+    text = ("# comment\n*** Targets ***\nprobe = FPing\n+ Office\ntitle = \"quoted\" Zürich [a] = b\n"
+            "++ Dup\nhost = 10.0.0.1\n+ Other\n++ Dup\nhost = 10.0.9.9\n+ Long\n"
+            "++ Long_" + "x" * 150 + "\nhost = 192.0.2.5\n++ Cont \\\n   lined\nhost = 192.0.2.6\n")
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Path(d, "config")
+        cfg.write_text(text, encoding="utf-8")
+        files = []
+        first = st.smokeping_targets(st.parse_smokeping(st.read_smokeping_config(cfg, files)[0]))
+        second = st.smokeping_targets(st.parse_smokeping(st.read_smokeping_config(cfg, files)[0]))
+    assert [t["id"] for t in first] == [t["id"] for t in second]
+    dups = [t for t in first if t["name"] == "Dup"]
+    assert len({t["id"] for t in dups}) == 2
+    cont = [t for t in first if t["name"].startswith("Cont")]
+    assert len(cont) == 1 and cont[0]["host"] == "192.0.2.6"      # a continued node line keeps its own host
+    assert all(len(t["name"]) <= 120 and "[" not in t["name"] and "=" not in t["name"] for t in first)
+
+
+
 def test_old_database_is_upgraded():
     with tempfile.TemporaryDirectory() as d:
         db = Path(d, "old.db")

@@ -308,7 +308,7 @@ def parse_agents(spec, local):
 # ---------- SmokePing's config ----------
 
 SECTION_RE = re.compile(r"\*\*\*\s*(\w+)\s*\*\*\*")
-NODE_RE = re.compile(r"(\++)\s*(\S+)")
+NODE_RE = re.compile(r"(\++)\s*(.+)")     # a node name may hold spaces: a line that fails here would take the next host
 PROBE_KINDS = {"FPing": "icmp", "FPing6": "icmp", "TCPPing": "tcp", "DNS": "dns"}
 INHERITED = ("probe", "slaves", "nomasterpoll", "port", "lookup", "loss_warn", "loss_crit", "latency_warn")
 
