@@ -3142,6 +3142,11 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 64
     slots = threading.BoundedSemaphore(128)
 
+    def handle_error(self, request, client_address):
+        """A client that went away in the middle of an answer is no error of ours: no traceback in the log."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
     def process_request(self, request, address):
         ip = address[0]
         with PEER_LOCK:

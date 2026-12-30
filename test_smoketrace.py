@@ -1,6 +1,7 @@
 """Self-checks for smoketrace (loopback only, no internet). Run: python test_smoketrace.py  (or pytest)."""
 import argparse
 import contextlib
+import io
 import json
 import math
 import os
@@ -1852,6 +1853,19 @@ def test_agents_are_not_starved_by_viewers():
 
 
 # verifier 4A (release 0.18.0): a request body trickled in by a stranger holds a viewer's slot only for BODY_TOTAL s
+def test_a_client_that_goes_away_leaves_no_traceback():
+    def raised(e):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                raise e
+            except Exception:
+                st.Server.handle_error(object.__new__(st.Server), None, ("127.0.0.1", 1))
+        return err.getvalue()
+    assert raised(ConnectionAbortedError()) == "" and raised(BrokenPipeError()) == ""
+    assert "ValueError" in raised(ValueError("a real one"))
+
+
 def test_a_trickled_body_does_not_hold_the_viewers_slot_for_long():
     """A POST whose body arrives one byte a second takes the viewers' only slot for BODY_TOTAL seconds at most,
     so a viewer is answered again while it is still trickling."""

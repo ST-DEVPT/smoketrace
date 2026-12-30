@@ -1222,6 +1222,28 @@ with sync_playwright() as p:
                        " localStorage.setItem('lang', 'en'); localStorage.setItem('theme', 'dark'); localStorage.setItem('view', 'heat'); }")
     pg.goto(URL + "/#/")
     wait_for(pg, "S.b")
+    # "all: unset" on a text button must not take its focus ring; Edit stays in sight where the table scrolls sideways
+    pg.goto(URL + "/#/sites")
+    pg.wait_for_selector("table.slist")
+    ring = pg.evaluate("""() => { const b = document.createElement('button'); b.className = 'link'; b.textContent = 'x';
+        document.querySelector('#view').append(b); b.focus({focusVisible: true}); const o = getComputedStyle(b).outlineStyle; b.remove(); return o; }""")
+    check("a text button shows its focus ring", ring == "solid", ring)
+    # a time label at the very end of the chart's axis is drawn whole
+    pg.add_init_script("""(() => { const f = CanvasRenderingContext2D.prototype.fillText; window.__cut = [];
+        CanvasRenderingContext2D.prototype.fillText = function (s, x, y, ...r) {
+          if (this.textAlign === 'center' && this.canvas.isConnected && /[:/]/.test(s) && x + this.measureText(s).width / 2 > this.canvas.clientWidth + .5) window.__cut.push(s);
+          return f.call(this, s, x, y, ...r); }; })()""")
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    pg.reload()
+    wait_for(pg, "S.det && document.querySelector('#chart')")
+    # the window ends a minute after midnight, so its last label is the date
+    cut = pg.evaluate("""() => { const m = new Date(); m.setHours(0, 0, 0, 0); const by = m / 1000 + 60 - S.det.to, d = S.det;
+        d.from += by; d.to += by; d.points.forEach(p => p[0] += by); d.segments.forEach(s => { s.from += by; s.end += by; });
+        window.__cut = []; drawChart(); return [window.__cut, typeof d.from, typeof d.to]; }""")
+    check("a label at the end of the time axis is not cut", cut[0] == [] and cut[1] == cut[2] == "number", cut)
+    pg.goto(URL + "/#/")
+    pg.reload()
+    wait_for(pg, "S.b")
     # a closed group with groups under it: the arrow keys open it, and focus stays on it
     g = pg.evaluate("""() => { const c = [...document.querySelectorAll('#tree .chev[data-tog]')].find(c => !c.classList.contains('open'));
         return c ? c.dataset.tog : null; }""")

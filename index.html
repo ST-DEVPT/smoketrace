@@ -361,7 +361,7 @@ td.act .link, .card .ft .link { display: inline-flex; align-items: center; min-h
 .side-foot form#out { margin: 0; }
 .crumbs a { display: inline-flex; align-items: center; min-height: 24px; }
 table.tlist td { height: 44px; }
-table.tlist td.act { width: 1%; text-align: right; }
+table.tlist td.act { width: 1%; text-align: right; position: sticky; right: 0; background: var(--bg); }     /* Edit stays in sight when the table scrolls */
 table.slist td { height: 52px; vertical-align: middle; }
 table.slist tr[aria-current="true"] td { background: var(--panel); }
 table.slist .old { display: inline-flex; align-items: center; gap: 5px; color: var(--warn-ink); }
@@ -374,6 +374,7 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
 .btn { padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 6px; background: transparent; font-size: 13.5px; font-weight: 550; }
 .btn:hover { border-color: var(--ink); }
 .link { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; color: var(--ink); }
+.link:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }     /* all: unset took the page's ring away */
 
 /* ---------- smaller screens ---------- */
 @media (max-width: 1280px) {
@@ -554,7 +555,7 @@ const I18N = {
     sLede: "Each site finds its own public address once an hour (one DNS question to Google's name servers); the network and country it is announced from come from Team Cymru. Type a place, a country or a provider where what was found is wrong.",
     sLedeOff: "ASN=0: sites do not look up their public address, so only what is typed in here is shown.",
     sWhyPassword: "Read-only: set PASSWORD to edit sites here.", sWhyDemo: "The demo's sites are fixed.",
-    sAdd: "Add site", sAddTitle: "New site", sAddName: "Name", sAddNameHelp: "Letters, digits, _ and -, up to 32 characters. Not all.",
+    sAdd: "Add site", sAddTitle: "New site", sAddName: "Name", sAddNameHelp: "Letters, digits, _ and -, up to 32 characters. The name \"all\" is taken.",
     sAddMake: "Make the texts", sAddBadName: "Use 1 to 32 letters, digits, _ or -, and not all.", sAddTaken: n => `${n} is already a site.`,
     sAddOnce: "The token below is shown once. smoketrace does not store it: it goes into the server's AGENTS setting and into this site's settings. Copy it before you leave this page; the page keeps it only until you leave.",
     sAddMode: "How the rounds arrive", sAddPush: "The site sends them", sAddPull: "The server fetches them", sAddSrv: "Server address",
@@ -683,7 +684,7 @@ const I18N = {
     sLede: "Cada local descobre o seu endereço público uma vez por hora (uma pergunta DNS aos servidores de nomes da Google); a rede e o país de onde é anunciado vêm da Team Cymru. Escreva um sítio, um país ou um operador onde o que foi encontrado estiver errado.",
     sLedeOff: "ASN=0: os locais não descobrem o endereço público, por isso só aparece o que for escrito aqui.",
     sWhyPassword: "Só leitura: defina PASSWORD para editar os locais aqui.", sWhyDemo: "Os locais da demo são fixos.",
-    sAdd: "Adicionar local", sAddTitle: "Novo local", sAddName: "Nome", sAddNameHelp: "Letras, algarismos, _ e -, até 32 caracteres. Não pode ser all.",
+    sAdd: "Adicionar local", sAddTitle: "Novo local", sAddName: "Nome", sAddNameHelp: "Letras, algarismos, _ e -, até 32 caracteres. O nome \"all\" está reservado.",
     sAddMake: "Gerar os textos", sAddBadName: "Use de 1 a 32 letras, algarismos, _ ou -, e não all.", sAddTaken: n => `${n} já é um local.`,
     sAddOnce: "O token abaixo só é mostrado agora. O smoketrace não o guarda: vai para a definição AGENTS do servidor e para as definições deste local. Copie-o antes de sair desta página; a página só o mantém até sair.",
     sAddMode: "Como chegam as rondas", sAddPush: "O local envia", sAddPull: "O servidor vai buscá-las", sAddSrv: "Endereço do servidor",
@@ -1542,7 +1543,8 @@ function drawHeat() {
   for (let ts = Math.ceil((S.b.start - off) / step) * step + off; ts <= S.b.start + span; ts += step) {
     const xx = x0 + (ts - S.b.start) / span * (x1 - x0), d = new Date(ts * 1000);
     g.fillRect(xx, HM.head - 6, 1, 5);
-    g.fillText(step >= 86400 || (d.getHours() === 0 && d.getMinutes() === 0) ? fD.format(d) : fT.format(d), xx, 12);
+    const lab = step >= 86400 || (d.getHours() === 0 && d.getMinutes() === 0) ? fD.format(d) : fT.format(d);
+    g.fillText(lab, Math.min(xx, W - g.measureText(lab).width / 2), 12);
   }
   g.textAlign = "left"; g.font = `500 11.5px ${F}`;
   g.fillText(t("cTarget"), narrow ? 4 : 10, 12);
@@ -1988,7 +1990,8 @@ function drawChart() {
   for (let tt = Math.ceil((from - off) / step) * step + off; tt <= to; tt += step) {
     const x = Math.round(X(tt)) + .5, dt = new Date(tt * 1000);
     line(x, ry1 + 2, x, ry1 + 6);
-    g.fillText(step >= 86400 || (dt.getHours() === 0 && dt.getMinutes() === 0) ? fD.format(dt) : fT.format(dt), x, ry1 + 16);
+    const lab = step >= 86400 || (dt.getHours() === 0 && dt.getMinutes() === 0) ? fD.format(dt) : fT.format(dt);
+    g.fillText(lab, Math.min(x, W - g.measureText(lab).width / 2), ry1 + 16);      // the last one is not cut at the edge
   }
   const sel = S.trace?.cur?.ts;
   if (sel != null && sel >= from) {
