@@ -2281,22 +2281,24 @@ def last_trace(db, src, tid):
 BULK_CHUNK = 100            # targets per "target IN (...)" read: one statement per chunk, not per target
 PING_SQL = "SELECT target, ts, median, loss, jitter FROM ping WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
 PATH_SQL = "SELECT target, ts, path FROM path WHERE source=? AND target IN ({}) AND ts>=? ORDER BY target, ts"
-PATH_SEED_SQL = ("SELECT target, ts, path FROM path p WHERE source=? AND target IN ({}) AND ts=(SELECT MAX(q.ts) FROM path q "
-                 "WHERE q.source=p.source AND q.target=p.target AND q.ts<?) ORDER BY target")
+# the last route before a window, for a chunk of targets in one statement: the targets are a derived table, so each
+# one is a seek on the key (the MAX), not a scan of its history (a bulk IN with a correlated MAX scanned it: 2 s a chunk)
+PATH_SEED_SQL = ("SELECT k.tid, p.ts, p.path FROM ({}) k JOIN path p ON p.source=? AND p.target=k.tid "
+                 "AND p.ts=(SELECT MAX(q.ts) FROM path q WHERE q.source=? AND q.target=k.tid AND q.ts<?) ORDER BY k.tid")
 
 
 def bulk_rows(db, sql, src, tids, since, seed=None):
     """{target: [row without the target]} for many targets, a statement per BULK_CHUNK targets. Targets with no
-    rows are missing from the result. seed: a SQL with the same placeholders as sql, returning each target's last row
-    before since (as load_paths does); it is put first."""
+    rows are missing from the result. seed: a SQL taking the chunk's targets (as a derived table {}), then (source, source,
+    since), returning each target's last row before since (as load_paths does); it is put first."""
     out = {}
     for i in range(0, len(tids), BULK_CHUNK):
         chunk = tids[i:i + BULK_CHUNK]
         marks = ",".join("?" * len(chunk))
         if seed:
-            for tid, group in itertools.groupby(db.execute(seed.format(marks), (src, *chunk, since)).fetchall(),
-                                                key=itemgetter(0)):
-                out[tid] = [r[1:] for r in group]
+            union = " UNION ALL ".join(["SELECT ? AS tid"] * len(chunk))
+            for tid, ts, path in db.execute(seed.format(union), (*chunk, src, src, since)).fetchall():
+                out[tid] = [(ts, path)]
         rows = db.execute(sql.format(marks), (src, *chunk, since)).fetchall()
         for tid, group in itertools.groupby(rows, key=itemgetter(0)):
             out[tid] = out.get(tid, []) + [r[1:] for r in group]
