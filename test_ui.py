@@ -1307,6 +1307,24 @@ with sync_playwright() as p:
     check("no page errors in the keyboard checks", not errors, errors)
     b.close()
 
+# ---------- the printed report (8): the sites table and its privacy note stay on one page, so no page holds a footer alone ----------
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    pg.add_init_script("if (!sessionStorage.getItem('r8')) { sessionStorage.setItem('r8', '1'); localStorage.setItem('lang', 'pt');"
+                       " localStorage.setItem('theme', 'dark'); } window.print = () => {};")
+    pg.goto(URL + "/#/t/internet-cloudflare-dns")
+    wait_for(pg, "S.det && S.trace && S.trace.cur")
+    pg.click("#xbtn")
+    wait_for(pg, "document.querySelector('#xdlg[open]')")
+    pg.click("[data-x=print]")
+    pg.emulate_media(media="print")
+    r = pg.evaluate("""() => { const t = document.querySelector('#report .tail');
+      return t ? [getComputedStyle(t).breakInside, !!t.querySelector('table'), !!t.querySelector('.foot')] : null; }""")
+    check("the report's sites table and privacy note are kept together", r == ["avoid", True, True], r)
+    pg.emulate_media(media="screen")
+    b.close()
+
 srv.shutdown()
 
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
