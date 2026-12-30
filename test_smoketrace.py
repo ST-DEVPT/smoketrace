@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2976,6 +2977,34 @@ def test_source_alerts_keep_their_state_in_the_table():
 
 
 # verifier 4E: an alert is sent only after its state commits, a Retry-After of nan is retried, a stop waits for a send
+@contextlib.contextmanager
+def saving_state_fails(*start):
+    """Saving an alert_state row whose values begin with `start` raises, inside the caller's transaction."""
+    real = st.db_open
+
+    class Failing:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def execute(self, sql, params=()):
+            if "INTO alert_state" in sql and tuple(params[:len(start)]) == start:
+                raise RuntimeError("injected")
+            return self.db.execute(sql, params)
+
+    @contextlib.contextmanager
+    def opened(*a, **k):
+        with real(*a, **k) as db:
+            yield Failing(db)
+    st.db_open = opened
+    try:
+        yield
+    finally:
+        st.db_open = real
+
+
 def test_an_alert_is_sent_only_after_its_state_commits():
     with tempfile.TemporaryDirectory() as d:
         db, alerts, sent = alert_rig(d)
@@ -2988,37 +3017,29 @@ def test_an_alert_is_sent_only_after_its_state_commits():
         put2(0, OK)
         put2(1, OK)
         alerts.check(db, "local")                # the first look: remembered
-        with st.db_open(db) as c:                # the save of u's new state fails inside check's transaction
-            c.execute("CREATE TRIGGER boom BEFORE INSERT ON alert_state WHEN NEW.target='u' AND NEW.status='crit' "
-                      "BEGIN SELECT RAISE(ABORT, 'injected'); END")
         put2(2, CRIT)
         put2(3, CRIT)
         try:
-            alerts.check(db, "local")
+            with saving_state_fails("local", "u", "crit"):
+                alerts.check(db, "local")
         except Exception as e:
             assert "injected" in str(e), e
         else:
             raise AssertionError("the injected failure did not reach check")
         assert sent == [], sent                  # rolled back: nothing was sent
-        with st.db_open(db) as c:
-            c.execute("DROP TRIGGER boom")
         alerts.check(db, "local")                # decided again from the database: each change once
         assert sorted((e["target"], e["level"]) for e in sent) == [("t", "crit"), ("u", "crit")], sent
         sent.clear()                             # the same for an agent that goes quiet
         st.store(db, *st.round_rows("porto", base, {"t": OK}, {}), base)
         alerts.sources(db, base + 10)            # seen: remembered
-        with st.db_open(db) as c:
-            c.execute("CREATE TRIGGER boom2 BEFORE INSERT ON alert_state WHEN NEW.source='porto' AND NEW.status='silent' "
-                      "BEGIN SELECT RAISE(ABORT, 'injected'); END")
         try:
-            alerts.sources(db, base + 5000)
+            with saving_state_fails("porto", "silent"):
+                alerts.sources(db, base + 5000)
         except Exception as e:
             assert "injected" in str(e), e
         else:
             raise AssertionError("the injected failure did not reach sources")
         assert sent == [], sent
-        with st.db_open(db) as c:
-            c.execute("DROP TRIGGER boom2")
         alerts.sources(db, base + 5000)
         assert [e["source"] for e in sent] == ["porto"], sent
 
@@ -3487,7 +3508,6 @@ def test_copy_from_an_older_database_with_an_extra_column():
 def test_store_writes_only_placeholder_values():
     """PyMySQL sends an executemany as one batch only when every value is a placeholder: no NULL or 0 literal."""
     import re
-    from contextlib import contextmanager
     seen, real = [], st.db_open
 
     class Recording:
@@ -3502,7 +3522,7 @@ def test_store_writes_only_placeholder_values():
             seen.append(sql)
             return self.db.executemany(sql, rows)
 
-    @contextmanager
+    @contextlib.contextmanager
     def recording(path, *a, **k):
         with real(path) as db:
             yield Recording(db)
@@ -3962,7 +3982,14 @@ def test_concurrent_scrapes_compute_metrics_once():
 
 
 if __name__ == "__main__":
+    failed = []
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
-            fn()
+            try:
+                fn()
+            except Exception:               # the rest still run: one CI run shows every failure
+                traceback.print_exc()
+                failed.append(name)
+    if failed:
+        raise SystemExit(f"{len(failed)} failed: {', '.join(failed)}")
     print("ok")
