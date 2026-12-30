@@ -9,7 +9,8 @@ A target's chart is three bands on one time axis:
 - **Loss**: the share lost in that round, as a bar. Yellow below the critical limit
   (`LOSS_CRIT`, 20 % by default), orange from it, red at 100 %.
 - **Route**: one letter per path (A, B, C…). Letters are given from the oldest rows still stored, so once rows
-  age out after 30 days the letters of the rest can change.
+  age out after 30 days the letters of the rest can change. The target page's chart and Events use the same letters;
+  the board's timeline names no letter, only that the route changed.
   A line in the new route's colour marks each change across all three bands.
 
 Click any moment (or <kbd>←</kbd> <kbd>→</kbd> and <kbd>Enter</kbd>) for its traceroute, against the **previous
