@@ -1118,7 +1118,52 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-OPENER = urllib.request.build_opener(NoRedirect)
+class Prompt:
+    """A connection whose status and headers must all arrive within its timeout. urllib's timeout is per read, so a
+    server sending a byte now and then would hold the caller (the one alert sender, the pull loop) without end."""
+    def getresponse(self):
+        late, sock = threading.Event(), self.sock
+
+        def stop():
+            late.set()
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)      # the plain one, under TLS too: it only wakes the read
+            except OSError:
+                pass
+        timer = threading.Timer(self.timeout, stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            r = super().getresponse()
+        except Exception as e:
+            raise TimeoutError("answer too slow") if late.is_set() else e
+        finally:
+            timer.cancel()
+        if late.is_set():
+            r.close()
+            raise TimeoutError("answer too slow")
+        return r
+
+
+class PromptHTTP(Prompt, http.client.HTTPConnection):
+    pass
+
+
+class PromptHTTPS(Prompt, http.client.HTTPSConnection):
+    pass
+
+
+class PromptHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(PromptHTTP, req)
+
+
+class PromptSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(PromptHTTPS, req, context=self._context)
+
+
+OPENER = urllib.request.build_opener(NoRedirect, PromptHandler, PromptSHandler)
 HTTP_TOTAL = 60             # seconds one answer may take in all: a socket timeout is per read, a trickle never ends
 
 

@@ -3013,6 +3013,34 @@ def test_an_alert_is_sent_only_after_its_state_commits():
         assert [e["source"] for e in sent] == ["porto"], sent
 
 
+def test_a_webhook_that_trickles_its_headers_does_not_hold_the_next_alert():
+    """One sender serves every channel: a server that sends a header byte now and then must not stop it."""
+    lis = socket.create_server(("127.0.0.1", 0))
+    done = threading.Event()
+
+    def trickle():
+        c, _ = lis.accept()
+        with c:
+            c.recv(65536)
+            try:
+                c.sendall(b"HTTP/1.1 200 OK\r\nX: ")
+                while not done.wait(.1):
+                    c.sendall(b"a")
+            except OSError:
+                pass
+    threading.Thread(target=trickle, daemon=True).start()
+    t0 = time.time()
+    try:
+        st.OPENER.open(f"http://127.0.0.1:{lis.getsockname()[1]}/", timeout=1)
+        raise AssertionError("a trickled answer was taken")
+    except TimeoutError as e:
+        assert "too slow" in str(e)
+    finally:
+        done.set()
+        lis.close()
+    assert time.time() - t0 < 3, "it held the caller past its timeout"
+
+
 def test_a_retry_after_that_is_not_a_number_is_retried():
     got = []
 
