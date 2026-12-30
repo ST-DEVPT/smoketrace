@@ -1721,6 +1721,146 @@ def test_agents_are_not_starved_by_viewers():
             srv.server_close()
 
 
+# verifier 4A (release 0.18.0): a request body trickled in by a stranger holds a viewer's slot only for BODY_TOTAL s
+def test_a_trickled_body_does_not_hold_the_viewers_slot_for_long():
+    """A POST whose body arrives one byte a second takes the viewers' only slot for BODY_TOTAL seconds at most,
+    so a viewer is answered again while it is still trickling."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        saved, one = st.VIEWER_SLOTS, threading.BoundedSemaphore(1)
+        st.VIEWER_SLOTS = one
+        s = socket.create_connection(srv.server_address)
+        try:
+            s.sendall(b"POST /login HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                      b"Content-Length: 200\r\n\r\n")
+            t0 = time.time()
+            while time.time() - t0 < 8:               # the body never completes: one byte every half second
+                try:
+                    s.sendall(b"a")
+                except OSError:                       # the server gave up on the body and closed: that is the point
+                    break
+                time.sleep(0.5)
+            assert "<form" in call(url + "/login")             # a viewer gets its page: a 503 would raise here
+        finally:
+            s.close()
+            st.VIEWER_SLOTS = saved
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_push_nested_past_the_parser_is_a_400_not_a_503():
+    """A body nested deeper than the JSON parser allows is a bad round (400), not a server error that the agent
+    would send again and again."""
+    with tempfile.TemporaryDirectory() as d:
+        db, srv, url = server_with(d)
+        try:
+            deep = b"[" * 100000 + b"]" * 100000
+            e = expect_http(400, lambda: urllib.request.urlopen(urllib.request.Request(
+                url + "/api/agent/push", data=deep, method="POST",
+                headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}), timeout=10))
+            assert b"bad round" in e.read()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_pulled_answer_whose_rounds_are_not_a_list_is_refused_at_once():
+    """An agent answering "rounds" with a number is refused with a logged reason; it no longer raises a TypeError."""
+    import http.server
+    body = {"rounds": 0.5, "ip": None, "version": "0.18.0", "sent": int(time.time())}
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            raw = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_):
+            pass
+
+    agent_srv = http.server.HTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=agent_srv.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "pull.db")
+        st.init_db(db, "local")
+        saved = st.Handler.targets, st.Handler.sources, st.Handler.agents
+        st.Handler.targets = [target("t", slaves=["ag"])]
+        st.Handler.sources = ["local", "ag"]
+        try:
+            agent = {"token": "tok-" + "x" * 20, "url": f"http://127.0.0.1:{agent_srv.server_address[1]}"}
+            st.pull_rounds(db, "ag", agent)                 # returns; it must not raise out of the pull
+        finally:
+            st.Handler.targets, st.Handler.sources, st.Handler.agents = saved
+            agent_srv.shutdown()
+            agent_srv.server_close()
+
+
+def test_a_listener_refuses_a_nested_body_with_a_400_and_keeps_running():
+    """The pull agent's own port answers a body nested past the parser with 400, and is still up afterwards."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = dict(os.environ, BIND="127.0.0.1")
+    proc = subprocess.Popen([sys.executable, str(Path(st.__file__)), "--demo", "--listen", f"127.0.0.1:{port}", "--token", TOKEN],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    try:
+        deadline = time.time() + 20
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                assert time.time() < deadline and proc.poll() is None, "the listener did not start"
+                time.sleep(0.2)
+        deep = b"[" * 100000 + b"]" * 100000
+        e = expect_http(400, lambda: urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/agent/pull", data=deep, method="POST",
+            headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}), timeout=10))
+        assert proc.poll() is None
+        assert e.code == 400
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def test_control_and_format_characters_in_names_are_refused_by_the_api_and_dropped_from_files():
+    """A NUL or a bidi override in a name is a 400 from the page, and in a file it is a space; a zero-width joiner
+    inside a word and an accented letter stay."""
+    word = "caf\u00e9 \u0915\u093e\u200d\u092e"
+    e_ok = st.target_from({"group": "G", "name": word, "address": "10.0.0.2"}, "x")
+    assert e_ok["name"] == word
+    for bad in ("a\u202eb", "a\x00b", "a\u2028b", "a\x9bb", "a\udc80b"):
+        try:
+            st.target_from({"group": "G", "name": bad, "address": "10.0.0.2"}, "x")
+            raise AssertionError(f"{bad!r} must be refused")
+        except ValueError as e:
+            assert "control or format" in str(e), e
+        try:
+            st.target_from({"group": bad, "name": "n", "address": "10.0.0.2"}, "x")
+            raise AssertionError(f"{bad!r} in a group must be refused")
+        except ValueError as e:
+            assert "control or format" in str(e), e
+    loose = st.target_from({"group": "G\x00", "name": "a\u202eb", "address": "10.0.0.2"}, "x", strict=False)
+    assert loose["group"] == "G " and loose["name"] == "a b", loose
+    assert st.make_target("t", "G", "a\u202eb", "10.0.0.1")["name"] == "a b"
+    assert st.clean("Menu\x00\u2066x\u2069") == "Menu  x"
+
+
+def test_a_site_place_with_a_control_character_is_refused():
+    with tempfile.TemporaryDirectory() as d:
+        db = new_db(d, "site.db")
+        st.init_db(db, "local")
+        for field in ("place", "note"):
+            try:
+                st.edit_site(db, ["local"], {"name": "local", field: "Lis\u202eboa"})
+                raise AssertionError(f"{field} with U+202E must be refused")
+            except ValueError as e:
+                assert e.args and str(e).startswith(field), e
+
+
 def test_one_address_holds_only_so_many_connections():
     """Past PER_PEER connections from one untrusted address the next is closed at once; a trusted proxy is exempt."""
     saved = st.PER_PEER, st.TRUSTED_NETS
