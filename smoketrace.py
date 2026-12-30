@@ -1995,7 +1995,7 @@ def run_main(work, server=None, path=None):
     if server:
         server.server_close()
     end = time.time() + 5
-    while (STORING or ALERTS.queue) and time.time() < end:    # an alert already remembered as sent should leave too
+    while (STORING or ALERTS.queue or ALERTS.busy) and time.time() < end:    # an alert being sent should leave too
         time.sleep(.05)
     if path:
         try:
@@ -2787,19 +2787,38 @@ class Alerter:
         self.discord, self.ntfy, self.webhook, self.routes, self.cooldown = discord, ntfy, webhook, routes, cooldown
         self.state, self.lock = {}, threading.Lock()
         self.queue, self.cond, self.worker = deque(), threading.Condition(), None   # one worker sends them, in order
+        self.busy = False           # the worker is sending the alert it took from the queue (a stop waits for it)
+        self.hold = None            # check() collects its alerts here until its transaction has committed
 
     def enabled(self):
         return bool(self.discord or self.ntfy or self.webhook)
 
+    def emit(self, ev):
+        if self.hold is None:
+            self.send(ev)
+        else:
+            self.hold.append(ev)
+
     def check(self, path, src):
-        """After a round from `src` is stored: every target it probes."""
+        """After a round from `src` is stored: every target it probes. An alert is sent only once its state is
+        committed: a rollback sends nothing, and the next check decides again from the database."""
         if not self.enabled():
             return
         now = int(time.time())
-        with self.lock, db_open(path) as db:
-            for t in Handler.targets:
-                if src in probers(t, Handler.sources):
-                    self.one(db, src, t, now)
+        with self.lock:
+            self.hold = held = []
+            try:
+                with db_open(path) as db:
+                    for t in Handler.targets:
+                        if src in probers(t, Handler.sources):
+                            self.one(db, src, t, now)
+            except BaseException:
+                self.state = {k: v for k, v in self.state.items() if k[0] != src}   # memory must not outrun the database
+                raise
+            finally:
+                self.hold = None
+            for ev in held:
+                self.send(ev)
 
     def one(self, db, src, t, now):
         s = summary(db, src, t, now, full=False)
@@ -2820,7 +2839,7 @@ class Alerter:
                 new = min(sev) if min(sev) > known else max(sev) if max(sev) < known else known
                 # a change held by the cooldown is sent later if it still differs; down and its recovery never wait
                 if new != known and ("down" in (k["status"], STATUS[new]) or now - k["at"] >= self.cooldown):
-                    self.send(self.status_event(db, src, t, {**s, "status": STATUS[new]}, k["status"], hops, now))
+                    self.emit(self.status_event(db, src, t, {**s, "status": STATUS[new]}, k["status"], hops, now))
                     k["status"], k["at"] = STATUS[new], now
         if k is None:
             return
@@ -2841,7 +2860,7 @@ class Alerter:
                     if not same_new or fuller(path_of(k["phops"]), p):
                         k["phops"] = hops
                     if k["pn"] >= ALERT_ROUNDS and now - k["rat"] >= self.cooldown:
-                        self.send(self.route_event(db, src, t, k["hops"], k["phops"]))
+                        self.emit(self.route_event(db, src, t, k["hops"], k["phops"]))
                         k["hops"], k["phops"], k["pn"], k["rat"] = k["phops"], None, 0, now
         self.save(db, src, t["id"], k)
 
@@ -2868,20 +2887,23 @@ class Alerter:
         """Agents that stopped (or started again) sending rounds."""
         if not self.enabled():
             return
-        with db_open(path) as db:
+        held = []
+        with db_open(path) as db:          # sent only after the commit: a rollback sends nothing
             last = last_rounds(db)
             for name in Handler.sources[1:]:
                 quiet = last.get(name) is None or now - last[name] > 3 * STEP
                 level = "silent" if quiet else "ok"
                 row = db.execute("SELECT status FROM alert_state WHERE source=? AND target=''", (name,)).fetchone()
                 if row and row[0] != level:
-                    self.send({"kind": "source", "level": level, "source": name, "target": None,
-                               "title": f"Agent {name} stopped sending rounds" if quiet else f"Agent {name} is back",
-                               "lines": [f"Last round {datetime.fromtimestamp(last[name]).strftime('%d/%m %H:%M')}"]
-                                        if last.get(name) else [], "url": PUBLIC_URL})
+                    held.append({"kind": "source", "level": level, "source": name, "target": None,
+                                 "title": f"Agent {name} stopped sending rounds" if quiet else f"Agent {name} is back",
+                                 "lines": [f"Last round {datetime.fromtimestamp(last[name]).strftime('%d/%m %H:%M')}"]
+                                          if last.get(name) else [], "url": PUBLIC_URL})
                 if not row or row[0] != level:      # the first look is remembered, not alerted
                     db.execute("INSERT OR REPLACE INTO alert_state (source, target, status, at, hops) VALUES (?,'',?,?,'[]')",
                                (name, level, now))
+        for ev in held:
+            self.send(ev)
 
     def hop_text(self, db, h):
         name = h.get("asn") and (db.execute("SELECT name FROM asn WHERE asn=?", (h["asn"],)).fetchone() or [None])[0]
@@ -2943,7 +2965,11 @@ class Alerter:
                 while not self.queue:
                     self.cond.wait()
                 ev = self.queue.popleft()
-            self.deliver(ev)
+                self.busy = True
+            try:
+                self.deliver(ev)
+            finally:
+                self.busy = False
 
     def deliver(self, ev):
         for name in ("discord", "ntfy", "webhook"):
@@ -2966,7 +2992,9 @@ class Alerter:
                     raise
                 try:
                     wait = float(e.headers.get("Retry-After") or 5)
-                except ValueError:          # an HTTP date: not worth parsing here
+                    if wait != wait:        # nan: float() takes it, sleep() does not
+                        raise ValueError
+                except ValueError:          # an HTTP date, or nan: not worth parsing here
                     wait = 5.0
                 time.sleep(min(max(wait, 0), 60))
 

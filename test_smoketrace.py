@@ -2965,6 +2965,114 @@ def test_source_alerts_keep_their_state_in_the_table():
         assert [e["title"] for e in after] == ["Agent porto is back"]
 
 
+# verifier 4E: an alert is sent only after its state commits, a Retry-After of nan is retried, a stop waits for a send
+def test_an_alert_is_sent_only_after_its_state_commits():
+    with tempfile.TemporaryDirectory() as d:
+        db, alerts, sent = alert_rig(d)
+        st.Handler.targets = [target("t"), target("u")]
+        base = int(time.time()) // 300 * 300 - 900
+
+        def put2(i, rtts):
+            ts = base + i * 300
+            st.store(db, *st.round_rows("local", ts, {"t": rtts, "u": rtts}, {"t": [], "u": []}), ts)
+        put2(0, OK)
+        put2(1, OK)
+        alerts.check(db, "local")                # the first look: remembered
+        with st.db_open(db) as c:                # the save of u's new state fails inside check's transaction
+            c.execute("CREATE TRIGGER boom BEFORE INSERT ON alert_state WHEN NEW.target='u' AND NEW.status='crit' "
+                      "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        put2(2, CRIT)
+        put2(3, CRIT)
+        try:
+            alerts.check(db, "local")
+        except Exception as e:
+            assert "injected" in str(e), e
+        else:
+            raise AssertionError("the injected failure did not reach check")
+        assert sent == [], sent                  # rolled back: nothing was sent
+        with st.db_open(db) as c:
+            c.execute("DROP TRIGGER boom")
+        alerts.check(db, "local")                # decided again from the database: each change once
+        assert sorted((e["target"], e["level"]) for e in sent) == [("t", "crit"), ("u", "crit")], sent
+        sent.clear()                             # the same for an agent that goes quiet
+        st.store(db, *st.round_rows("porto", base, {"t": OK}, {}), base)
+        alerts.sources(db, base + 10)            # seen: remembered
+        with st.db_open(db) as c:
+            c.execute("CREATE TRIGGER boom2 BEFORE INSERT ON alert_state WHEN NEW.source='porto' AND NEW.status='silent' "
+                      "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        try:
+            alerts.sources(db, base + 5000)
+        except Exception as e:
+            assert "injected" in str(e), e
+        else:
+            raise AssertionError("the injected failure did not reach sources")
+        assert sent == [], sent
+        with st.db_open(db) as c:
+            c.execute("DROP TRIGGER boom2")
+        alerts.sources(db, base + 5000)
+        assert [e["source"] for e in sent] == ["porto"], sent
+
+
+def test_a_retry_after_that_is_not_a_number_is_retried():
+    got = []
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if len(got) == 1:
+                self.send_response(429)
+                self.send_header("Retry-After", "nan")      # float() takes it; time.sleep() does not
+                self.end_headers()
+                return
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    sink, base = serve(Sink)
+    try:
+        st.Alerter.post(base + "/hook", b"{}", {})
+        assert len(got) == 2, got
+    finally:
+        sink.shutdown()
+        sink.server_close()
+
+
+def test_a_stop_waits_for_an_alert_being_sent():
+    release = threading.Event()
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            release.wait(10)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    sink, base = serve(Sink)
+    try:
+        alerts = st.Alerter(webhook=base + "/hook", cooldown=0)
+        alerts.send({"kind": "status", "level": "down", "previous": "ok", "source": "local", "target": "t",
+                     "title": "T is down", "lines": [], "url": None})
+        for _ in range(400):
+            if alerts.busy:
+                break
+            time.sleep(0.01)
+        assert alerts.busy and not alerts.queue          # taken from the queue, not yet sent: run_main waits for it
+        release.set()
+        for _ in range(400):
+            if not alerts.busy:
+                break
+            time.sleep(0.01)
+        assert not alerts.busy
+    finally:
+        release.set()
+        sink.shutdown()
+        sink.server_close()
+
+
 def test_status_event_blames_no_hop_when_the_round_lost_no_ping():
     hops = [hop(1, "10.0.0.1"), hop(2, "198.51.100.1", 80.0), hop(3, "10.0.0.9", 80.0)]   # 2 and 3 rate-limit mtr only
     with tempfile.TemporaryDirectory() as d:
