@@ -99,6 +99,8 @@ are on the server and apply to every agent, old or new.
   `Environment=` lines only. Secrets go in `/etc/smoketrace.env`, read by root only.
 - **Import from SmokePing (RRD).** History is imported at SmokePing's own step, and the board no longer shows gaps in
   it.
+- **The image** is built with Alpine's latest security fixes, which its base image does not have yet (busybox, OpenSSL,
+  SQLite).
 
 ## [0.17.0] - 2026-12-27
 

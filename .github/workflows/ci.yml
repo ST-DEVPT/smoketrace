@@ -169,14 +169,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
-      # the cache is for this job only: the published image is built without it, so its apk layer is never stale
+      # built without a cache, like the published image: a cached apk layer would be scanned with old packages
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
           load: true
           tags: smoketrace:test
-          cache-from: type=gha,scope=test
-          cache-to: type=gha,scope=test,mode=max,ignore-error=true
       # a known vulnerability with a fix fails the job; one without a fix does not. A new CVE can make an
       # unrelated push red: set exit-code to "0" if that is unwanted
       - name: Known vulnerabilities with a fix (HIGH and CRITICAL)
