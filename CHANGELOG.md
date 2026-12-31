@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## [0.18.0] - 2026-12-30
+## [0.18.0] - 2026-12-31
 
 **Before you upgrade**
 
