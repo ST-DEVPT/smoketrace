@@ -105,6 +105,10 @@ a.node { text-decoration: none; }
 .cmd { display: flex; align-items: center; gap: 8px; margin: 8px 0 14px; padding: 8px 8px 8px 12px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); }
 .cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 12.5px/1.5 "Plex Mono", ui-monospace, monospace; }
 .cmd .btn { height: 28px; padding: 0 10px; font-size: 12px; }
+.snipw { margin: 16px 0 0; }
+.snip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.snip-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.snip { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); font: 12.5px/1.5 "Plex Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .side > #tree { margin-bottom: 18px; }
 .main { min-width: 0; width: 100%; max-width: 1600px; padding: 30px 36px 64px; }
 .offline-banner { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding: 9px 13px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
@@ -186,6 +190,7 @@ select { padding: 3px 6px; border: 1px solid var(--line-2); border-radius: 5px; 
 .hmbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; font-size: 12.5px; color: var(--ink-3); }
 .hm-scroll { position: relative; overflow-y: auto; overflow-x: hidden; }
 .hm-scroll canvas { position: sticky; top: 0; display: block; width: 100%; cursor: pointer; }
+#hm, #chart { touch-action: pan-y pinch-zoom; }     /* a finger scrubs across; it still scrolls the page up and down, and pinches */
 .legend { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ink-2); }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--c); }
@@ -205,14 +210,16 @@ table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th, td { height: 44px; padding: 0 12px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
 th:first-child, td:first-child { padding-left: 0; }
 th:last-child, td:last-child { padding-right: 0; }
-thead th { position: sticky; top: 0; z-index: 1; height: 32px; background: var(--bg); border-bottom-color: var(--line-2); }
-thead th button { all: unset; display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; cursor: pointer; font-size: 12px; font-weight: 500; color: var(--ink-3); }
+thead th { position: sticky; top: 0; z-index: 1; height: 32px; background: var(--bg); border-bottom-color: var(--line-2); font-size: 12px; font-weight: 500; color: var(--ink-3); }
+thead th button { all: unset; display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; cursor: pointer; font: inherit; color: inherit; }
 thead th button:hover, thead th button[aria-pressed="true"] { color: var(--ink); }
 th.num, td.num { text-align: right; }
 tbody tr[data-open] { cursor: pointer; }
 tbody tr[data-open]:hover td { background: var(--hover); }
 tr.grp td { height: 40px; padding-top: 14px; vertical-align: bottom; font-weight: 600; color: var(--ink); border-bottom-color: var(--line-2); }
 td .nm { font-weight: 600; }
+a.nm { color: inherit; text-decoration: none; }
+a.nm:hover { text-decoration: underline; text-underline-offset: 3px; }
 td .sub { display: block; font: 11.5px "Plex Mono", monospace; color: var(--ink-3); }
 .strip { width: 200px; height: 12px; }
 .dlt { margin-left: 6px; font-size: 11.5px; color: var(--warn-ink); }
@@ -351,9 +358,10 @@ td.act .link, .card .ft .link { display: inline-flex; align-items: center; min-h
 .rail .link, .upd .linkish, .side-foot .ver, .side-foot #out { display: inline-flex; align-items: center; min-height: 24px; }
 .side-foot button:not(.linkish) { min-height: 24px; }
 .side-foot #out { white-space: nowrap; min-width: 24px; justify-content: center; }
+.side-foot form#out { margin: 0; }
 .crumbs a { display: inline-flex; align-items: center; min-height: 24px; }
 table.tlist td { height: 44px; }
-table.tlist td.act { width: 1%; text-align: right; }
+table.tlist td.act { width: 1%; text-align: right; position: sticky; right: 0; background: var(--bg); }     /* Edit stays in sight when the table scrolls */
 table.slist td { height: 52px; vertical-align: middle; }
 table.slist tr[aria-current="true"] td { background: var(--panel); }
 table.slist .old { display: inline-flex; align-items: center; gap: 5px; color: var(--warn-ink); }
@@ -366,6 +374,7 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
 .btn { padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 6px; background: transparent; font-size: 13.5px; font-weight: 550; }
 .btn:hover { border-color: var(--ink); }
 .link { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; color: var(--ink); }
+.link:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }     /* all: unset took the page's ring away */
 
 /* ---------- smaller screens ---------- */
 @media (max-width: 1280px) {
@@ -408,6 +417,42 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
 }
 @media (pointer: coarse) { .seg button, .chip, .node, .btn, .side-foot button { min-height: 40px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* ---------- ISP evidence export: its dialog, and the printable report (hidden on screen) ---------- */
+dialog.xdlg { max-height: calc(100vh - 32px); overflow: auto; }
+.xform .checks { margin: 0 0 6px; }
+.xform .note { margin: 4px 0 14px; }
+.xform .fld { margin-bottom: 14px; }
+.xform .xh { margin: 20px 0 8px; font-size: 13.5px; font-weight: 600; }
+.xform textarea { display: block; width: 100%; min-height: 200px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); color: var(--ink);
+  font: 12.5px/1.5 "Plex Mono", ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+.xcard { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border: 1px solid var(--line); border-radius: 6px; }
+.xbtns { flex-wrap: wrap; row-gap: 8px; }
+#report { display: none; }
+@page { margin: 14mm 13mm; }
+@media print {
+  html, body.app { background: #fff !important; color-scheme: light !important; }      /* a dark page must not print a dark border */
+  body.app { display: block; }
+  body > :not(#report) { display: none !important; }
+  #report { display: block; color: #171717; background: #fff; font: 10.5pt/1.4 Archivo, Helvetica, Arial, sans-serif; }
+  #report h1 { margin: 0 0 4pt; font-size: 19pt; font-weight: 500; }
+  #report h2 { margin: 10pt 0 4pt; padding-bottom: 3pt; border-bottom: .5pt solid #8a867d; font-size: 12pt; font-weight: 600; }
+  #report p { margin: 3pt 0; }
+  #report ul { margin: 4pt 0; padding-left: 16pt; }
+  #report .fig { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8pt; margin: 10pt 0; }
+  #report .fig span, #report .fig small { display: block; color: #3d3b36; font-size: 9pt; }
+  #report .fig b { display: block; font-size: 14pt; font-weight: 500; }
+  #report .chart { margin: 8pt 0; }
+  #report svg { display: block; width: 100%; height: auto; }
+  #report svg text { font-size: 8pt; }
+  #report h1, #report h2 { break-after: avoid; }
+  #report thead { display: table-header-group; }
+  #report .chart, #report .fig, #report ul, #report .tail { break-inside: avoid; }
+  #report table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
+  #report th, #report td { padding: 2pt 5pt; text-align: left; vertical-align: top; border-bottom: .5pt solid #c7c2b6; }
+  #report th.n, #report td.n { text-align: right; font-family: "Plex Mono", monospace; }
+  #report tr { break-inside: avoid; } #report th, #report td { height: auto; white-space: normal; background: none; color: #171717; } #report thead th { position: static; color: #3d3b36; border-bottom: .5pt solid #8a867d; }
+  #report .foot { margin-top: 7pt; font-size: 8.5pt; color: #3d3b36; }
+}
 </style>
 </head>
 <body class="app">
@@ -416,24 +461,26 @@ table.slist .mono .sub { font-family: "Plex Mono", ui-monospace, Menlo, Consolas
     <a class="brand" href="#/"><svg width="22" height="22" viewBox="0 0 18 18" aria-hidden="true"><path d="M1 12c2.5 0 2.5-6 5-6s2.5 8 5 8 2.5-10 5-10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>smoketrace</a>
     <button class="side-menu" data-act="drawer" id="menuBtn" aria-expanded="false"></button>
   </div>
-  <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m11 11 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" autocomplete="off" spellcheck="false" aria-label="Search"><kbd>/</kbd></label>
-  <nav id="tree" aria-label="Groups"></nav>
+  <label class="search"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m11 11 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="q" type="search" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+  <nav id="tree"></nav>
   <div class="upd" id="upd" hidden></div>
-  <div class="side-foot"><a id="ver" class="ver" target="_blank" rel="noopener" hidden></a><button data-act="lang" id="lang"></button><button data-act="theme" id="themeBtn"></button><span class="grow"></span><a class="linkish" id="out" href="/logout" hidden></a></div>
+  <div class="side-foot"><a id="ver" class="ver" target="_blank" rel="noopener" hidden></a><button data-act="lang" id="lang"></button><button data-act="theme" id="themeBtn"></button><span class="grow"></span><form method="post" action="/logout" id="out" hidden><button class="linkish"></button></form></div>
 </aside>
 <main class="main">
   <div class="offline-banner" id="banner" role="alert" hidden><span></span><button class="linkish" data-act="retry"></button></div>
   <div id="view"></div>
 </main>
 <div class="tip" id="tip" hidden></div>
-<dialog class="tdlg" id="tdlg"></dialog>
-<dialog class="tdlg" id="udlg"></dialog>
+<dialog class="tdlg" id="tdlg" aria-labelledby="tdlgT"></dialog>
+<dialog class="tdlg" id="udlg" aria-labelledby="udlgT"></dialog>
+<dialog class="tdlg" id="xdlg" aria-labelledby="xdlgT"></dialog>
 
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let CSSV = {};      // theme colours, read once per theme: the theme action empties this, so the next draw reads the new ones
+const cssv = n => CSSV[n] ??= getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
@@ -452,10 +499,10 @@ const I18N = {
     search: "Target, group or IP", groups: "Groups", all: "All targets", seenFrom: "Seen from", allSites: "All", allSitesT: "every site: each target shows the site where it is worst", allSitesS: "every site", overview: "Overview", targetsH: "Targets",
     nTargets: n => pl(n, "target", "targets"), reporting: (a, b) => `${a} of ${b} sites reporting`, lastRoundAgo: a => `last round ${a}`, every: d => `a round every ${d}`, traceEvery: d => `traceroutes every ${d}`,
     colourBy: "Colour by", usualK: "Usual", menu: "Groups",
-    health: "OK", downK: "Down", degraded: "Degraded", noDataK: "No data", degradedS: (w, c) => `${w} warning · ${c} critical`,
-    latency: "Median latency", latencyS: "median of the targets shown", worst: "Worst loss", none: "none",
-    routes: "Route changes", routesS: n => `${pl(n, "target", "targets")} moved`, vantage: "Vantage points",
-    lastRound: "Last round", status: "Status", routeChanged: "Route changed", sortBy: "Sort", grouped: "By group",
+    health: "OK", downK: "Down", noDataK: "No data",
+    latency: "Median latency", none: "none",
+    routes: "Route changes", routesS: n => `${pl(n, "target", "targets")} moved`,
+    status: "Status", sortBy: "Sort", grouped: "By group",
     sSev: "Severity", sName: "Name", sLat: "Latency", sLoss: "Loss", sJit: "Jitter", sBase: "Above usual", sRc: "Route changes",
     vHeat: "Heatmap", vTable: "Table", vCards: "Cards", shown: (a, b) => a === b ? pl(a, "target", "targets") : `${a} of ${b} targets`, clear: "Clear filters",
     heatTitle: "Health over time", mStatus: "Status", mLat: "Latency", mLoss: "Loss", routeTick: "route changed", noDataCell: "no data", usual: "usual",
@@ -466,10 +513,10 @@ const I18N = {
     cluster: (n, ip) => `${n} targets point at the same hop: ${ip}`, clusterS: "Start with that hop.",
     localT: s => `Most problems are only seen from ${s}`, localS: "The other sites reach these targets, so look near this site's uplink.",
     filterThem: "Show only these", quiet: s => `${s} stopped reporting`, back: s => `${s} reports again`,
-    cMedian: "Median", cJitter: "Jitter", cLoss: "Loss", cTarget: "Target", cGroup: "Group", cStrip: "History", cRoutes: "Routes", cSeen: "Seen from", cAge: "Last round",
+    cMedian: "Median", cJitter: "Jitter", cLoss: "Loss", cTarget: "Target", cGroup: "Group", cStrip: "History", cRoutes: "Routes", cSeen: "Seen from",
     above: d => `+${d} over usual`, noTargetsT: "No targets yet", noTargetsB: "Add targets to <code>targets.ini</code> (or point SMOKEPING_CONFIG at SmokePing's config).",
     noMatchT: "No target matches", loadMore: n => `Show ${n} more`, cellAt: (a, b) => `${a} – ${b}`,
-    groupCell: "targets", membersBad: n => `${pl(n, "target", "targets")} not OK`, picked: n => `${pl(n, "target", "targets")} picked`,
+    membersBad: n => `${pl(n, "target", "targets")} not OK`, picked: n => `${pl(n, "target", "targets")} picked`,
     rangeAria: "Time range", compare: "Compare sites",
     chartTitle: "Latency, loss and route", rawTitle: "Data as a table", loading: "Loading…",
     base: b => `usual ${b}`, noBase: "no baseline yet", jitterSub: "mean |Δ| between replies", lossSub: n => `last round · ${n} pings`,
@@ -477,6 +524,7 @@ const I18N = {
     smoke: n => `Spread of the ${n} pings`, lossLt: c => `Loss < ${c}`, routesL: "Routes", lossAxis: "loss", routeAxis: "route",
     waiting: "No rounds yet. The first one arrives within 5 min.", noData: "No data", minMax: "Min – max", clickTrace: "Click for the traceroute",
     same: "= same", changed: "changed", added: "+ new", removed: "− gone", unknown: "? silent", sameHop: "same hop",
+    rateLimit: "rate-limit", traceroute: "Traceroute · mtr", viewAria: "View", searchAria: "Search", httpErr: n => `HTTP ${n}`,
     rlTip: "This router drops some of its own replies and the hops after it lose nothing, so it is rate-limiting ICMP. Traffic through it is not lost.",
     realTip: "Loss starts at this hop and carries on to the destination, so the fault is here or on the link into it.",
     silentTip: "Did not answer ICMP (normal for many routers)", realStarts: "loss starts here",
@@ -485,7 +533,7 @@ const I18N = {
     stuck: (h, ip) => `The traceroute stops after hop ${h} (${ip}) and never reaches the destination.`,
     noPrev: "No previous traceroute.", sameHops: "Same hops", dest: "destination", now: "Now", before: "Before", goLatest: "go to the latest", latest: "latest",
     fallback: "This target has never changed route, so this compares with the previous round.",
-    cAvg: "Average", cSd: "Std dev", cDelta: "Δ average", cHop: "Hop", cTime: "Time", cMin: "Min", cMax: "Max",
+    cAvg: "Average", cSd: "Std dev", cDelta: "Δ average", cTime: "Time", cMin: "Min", cMax: "Max",
     foot: "Loss on one hop that the next hops do not share is ICMP rate-limiting. Real loss starts at a hop and carries on to the destination.",
     hopsTitle: "Latency by hop", hopsNow: "now", hopsBefore: "before", events: "Events", noTargetEvents: "No status or route change in this range.",
     hopsChanged: n => pl(n, "hop changed", "hops changed"), nNew: n => `${n} new`, nGone: n => `${n} gone`, nSilent: n => `${n} silent`, asChanged: "AS path changed",
@@ -501,12 +549,24 @@ const I18N = {
     uSlow: "No new version after 5 minutes: check the updater's log.", uFail: e => `The update was not asked for: ${e}`,
     uClose: "Close", sVer: "Version", sOld: v => `Not on the server's version (v${v}): update this site`, sNoVer: "older than 0.15",
     noReply: "No reply", releaseNotes: "What changed in this version",
-    sitesNav: "Sites", sSite: "Site", sKind: "Kind", sIp: "Public address", sNet: "Network", sCountry: "Country", sPlace: "Place",
+    sitesNav: "Sites", sSite: "Site", sIp: "Public address", sNet: "Network", sCountry: "Country", sPlace: "Place",
     sCount: n => pl(n, "site", "sites"), sLast: "Last round", sTargets: "Targets", sNote: "Note", sProvider: "Provider",
     sLocal: "this server", sPush: "agent, pushes", sPull: "agent, pulled",
     sLede: "Each site finds its own public address once an hour (one DNS question to Google's name servers); the network and country it is announced from come from Team Cymru. Type a place, a country or a provider where what was found is wrong.",
     sLedeOff: "ASN=0: sites do not look up their public address, so only what is typed in here is shown.",
     sWhyPassword: "Read-only: set PASSWORD to edit sites here.", sWhyDemo: "The demo's sites are fixed.",
+    sAdd: "Add site", sAddTitle: "New site", sAddName: "Name", sAddNameHelp: "Letters, digits, _ and -, up to 32 characters. The name \"all\" is taken.",
+    sAddMake: "Make the texts", sAddBadName: "Use 1 to 32 letters, digits, _ or -, and not all.", sAddTaken: n => `${n} is already a site.`,
+    sAddOnce: "The token below is shown once. smoketrace does not store it: it goes into the server's AGENTS setting and into this site's settings. Copy it before you leave this page; the page keeps it only until you leave.",
+    sAddMode: "How the rounds arrive", sAddPush: "The site sends them", sAddPull: "The server fetches them", sAddSrv: "Server address",
+    sAddLoop: "This is a loopback address: only this computer can reach it, so an agent elsewhere cannot. Set PUBLIC_URL on the server to the address agents use.",
+    sAddHttp: "Plain http over the internet sends the token unencrypted. Use https, through a reverse proxy or a VPN.",
+    sAddKeep: "<your current sites>", sAddAgentsT: "On the server: add this to AGENTS, then restart the server",
+    sAddAgentsHelp: "Keep the entries of your current sites as they are: the placeholder stands for them.",
+    sAddPullNote: "Replace this-site-address with the address where the server reaches this site (port 8100, open to the server only).",
+    sAddDockerT: "At the new site, with Docker: one command", sAddComposeT: "Or a compose file, docker-compose.agent.yml", sAddEnvT: "And next to it, the file .env",
+    sAddInstallT: "Or on Debian or Ubuntu with systemd", sAddInstallNote: "Downloads the script, then installs the agent as a service.",
+    sAddSelect: "If Copy does nothing, select the text in its box and copy it with Ctrl+C or Cmd+C.", sAddDone: "Done",
     sEditTitle: n => `Where is ${n}?`, sPlaceHelp: "A city, a building, a rack: whatever tells you where it is.",
     sCountryHelp: f => f ? `Two letters. Found: ${f}.` : "Two letters, like PT.", sProviderHelp: f => f ? `Found: ${f}.` : "Its ISP or host.",
     sNoteHelp: "Anything else worth knowing: the link, who to call.", sSaved: n => `Saved ${n}.`, sNone: "Not known yet",
@@ -529,8 +589,8 @@ const I18N = {
     tMoveIni: "Saving copies the list to targets.json; edits to targets.ini are not read after that.",
     tMoveSmokeping: "Saving copies SmokePing's targets to targets.json; changes to SmokePing's Targets are not read after that.",
     tFirst: "Add the first one with “Add target”.", tOpen: "Add them on the Targets page.",
-    fClear: (n, s) => s ? `All ${n} targets answer normally from ${s}.` : `All ${n} targets answer normally.`,
-    fBad: (b, n) => `<b>${b} of ${n} targets need attention.</b>`,
+    fClear: (n, s) => n === 1 ? (s ? `The target answers normally from ${s}.` : "The target answers normally.") : s ? `All ${n} targets answer normally from ${s}.` : `All ${n} targets answer normally.`,
+    fBad: (b, n) => `<b>${b} of ${n} targets ${b === 1 ? "needs" : "need"} attention.</b>`,
     fCluster: (n, w, loss) => loss ? `${n} of them lose packets at ${w}.` : `${n} of them stop answering after ${w}.`,
     fLocal: s => `Most are only seen from ${s}, so look near that site's uplink.`,
     fStale: d => `No round has arrived for ${d}.`,
@@ -539,10 +599,27 @@ const I18N = {
     dSlow: (d, b) => `${d} ms slower than its usual ${b}.`, dMoved: (l, when) => `On route ${l} since ${when}.`,
     dOk: (m, b) => b ? `Answering normally at ${m}; its usual is ${b}.` : `Answering normally at ${m}.`, dStale: d => `No data for ${d}.`,
     hopW: (n, ip, as) => `hop ${n} (${ip}${as ? ", " + as : ""})`,
-    okOf: n => `of ${n}`, medianOf: m => `median ${m}`, worstAt: (n, p) => `${n} at ${p}`, refresh: "Refresh now",
+    okOf: n => `of ${n}`, medianOf: m => `median ${m}`, refresh: "Refresh now",
     searchChip: q => `Search “${q}”`, pickedChip: n => pl(n, "target picked", "targets picked"), remove: "Remove",
     offlineAt: a => `Can't reach smoketrace. The figures below are from ${a}.`,
-    rmapNow: "now", rmapBefore: "before",
+    xBtn: "Export", xTitle: n => `Export: ${n}`, xCard: "Card", xPng: "Download PNG", xPrint: "Print report", xCsv: "CSV of the points", xJson: "JSON of the model",
+    xPriv: "Remove private addresses and names", xPrivOn: "Private addresses with their names, and each site's public address, place and note, are left out of every output. A target with a public address keeps its name.",
+    xPrivOff: "Off: this shows private addresses (10.x, 172.16.x, 192.168.x, 100.64.x and the like), their reverse names, and each site's public address and place. Share it only with people who should see them.",
+    xTicket: "Ticket or circuit number (optional)", xTicketNo: "Ticket or circuit", xMdTitle: "Markdown for a ticket", xMdHint: "If copying does not work on this address, select the text and copy it with Ctrl+C.",
+    xDl: "Download Markdown", xNoTrace: "Needs a traceroute on this page first.", xHidden: "address hidden", xPrivate: "private hop",
+    xSiteN: n => `Site ${n}`, xGroupN: n => `Group ${n}`, xTarget: "Target", xSince: "Loss since", xNoLoss: "none now", xAvgLoss: "averaged over the period", xOk: "sites OK",
+    xLossAt: (n, rest) => `Loss starts at hop ${n}${rest}`, xHop1: p => `Hop 1 loss: ${p}`,
+    xRateLimit: "Loss on one middle hop alone is ICMP rate-limiting: the hops after it lose nothing.",
+    xNoOrigin: "There is loss, but the traceroute does not show where it starts.",
+    xClean: "No loss in this period.", xNoData: "No loss was measured in this period.",
+    xPastLoss: "Loss earlier in this period, none at the latest measurement. Where it began is not stated.", xReached: "The route reaches the target.",
+    xLastHop: (n, rest) => `The last hop that answers is hop ${n}${rest}`,
+    xMore: n => `and ${n} more`, xMedianSince: at => `Median since ${at}`, xLossSince: at => `Loss since ${at}`, xOverPeriod: (p, d) => `${p} over ${d}`,
+    xReportTitle: n => `Latency and loss report: ${n}`,
+    xLimits: "ICMP can be rate-limited, and the way back can differ from the way out. These are measurements of this period, not a verdict on anyone's network.",
+    xMeasured: (n, m, s) => `Measured from ${n} of ${m} sites over ${s}.`, xMade: (z, when) => `smoketrace · ${z} · ${when}`,
+    xOthers: "How the sites see it", xFigures: "Figures", xWhat: "What was measured", xPeriod: "Period", xYes: "yes", xNo: "no",
+    xPrivState: "Private addresses removed", xHop: "Hop",
   },
   pt: {
     ok: "OK", warn: "Aviso", crit: "Crítico", down: "Em baixo", stale: "Sem dados",
@@ -551,10 +628,10 @@ const I18N = {
     search: "Alvo, grupo ou IP", groups: "Grupos", all: "Todos os alvos", seenFrom: "Visto de", allSites: "Todos", allSitesT: "todos os locais: cada alvo mostra o local onde está pior", allSitesS: "todos os locais", overview: "Visão geral", targetsH: "Alvos",
     nTargets: n => pl(n, "alvo", "alvos"), reporting: (a, b) => `${a} de ${b} locais a reportar`, lastRoundAgo: a => `última ronda ${a}`, every: d => `uma ronda a cada ${d}`, traceEvery: d => `traceroutes a cada ${d}`,
     colourBy: "Cor por", usualK: "Normal", menu: "Grupos",
-    health: "OK", downK: "Em baixo", degraded: "Degradados", noDataK: "Sem dados", degradedS: (w, c) => `${w} aviso · ${c} crítico`,
-    latency: "Latência mediana", latencyS: "mediana dos alvos mostrados", worst: "Pior perda", none: "nenhuma",
-    routes: "Mudanças de rota", routesS: n => pl(n, "alvo mudou", "alvos mudaram"), vantage: "Pontos de medida",
-    lastRound: "Última ronda", status: "Estado", routeChanged: "Rota mudou", sortBy: "Ordenar", grouped: "Por grupo",
+    health: "OK", downK: "Em baixo", noDataK: "Sem dados",
+    latency: "Latência mediana", none: "nenhuma",
+    routes: "Mudanças de rota", routesS: n => pl(n, "alvo mudou", "alvos mudaram"),
+    status: "Estado", sortBy: "Ordenar", grouped: "Por grupo",
     sSev: "Gravidade", sName: "Nome", sLat: "Latência", sLoss: "Perda", sJit: "Jitter", sBase: "Acima do normal", sRc: "Mudanças de rota",
     vHeat: "Heatmap", vTable: "Tabela", vCards: "Cartões", shown: (a, b) => a === b ? pl(a, "alvo", "alvos") : `${a} de ${b} alvos`, clear: "Limpar filtros",
     heatTitle: "Saúde ao longo do tempo", mStatus: "Estado", mLat: "Latência", mLoss: "Perda", routeTick: "rota mudou", noDataCell: "sem dados", usual: "normal",
@@ -565,10 +642,10 @@ const I18N = {
     cluster: (n, ip) => `${n} alvos apontam para o mesmo salto: ${ip}`, clusterS: "Comece por esse salto.",
     localT: s => `A maioria dos problemas só se vê a partir de ${s}`, localS: "Os outros locais chegam a estes alvos, por isso veja o uplink deste local.",
     filterThem: "Mostrar só estes", quiet: s => `${s} deixou de reportar`, back: s => `${s} voltou a reportar`,
-    cMedian: "Mediana", cJitter: "Jitter", cLoss: "Perda", cTarget: "Alvo", cGroup: "Grupo", cStrip: "Histórico", cRoutes: "Rotas", cSeen: "Visto de", cAge: "Última ronda",
+    cMedian: "Mediana", cJitter: "Jitter", cLoss: "Perda", cTarget: "Alvo", cGroup: "Grupo", cStrip: "Histórico", cRoutes: "Rotas", cSeen: "Visto de",
     above: d => `+${d} acima do normal`, noTargetsT: "Ainda sem alvos", noTargetsB: "Adicione alvos ao <code>targets.ini</code> (ou aponte SMOKEPING_CONFIG para a config do SmokePing).",
     noMatchT: "Nenhum alvo corresponde", loadMore: n => `Mostrar mais ${n}`, cellAt: (a, b) => `${a} – ${b}`,
-    groupCell: "alvos", membersBad: n => `${pl(n, "alvo", "alvos")} não OK`, picked: n => `${pl(n, "alvo escolhido", "alvos escolhidos")}`,
+    membersBad: n => `${pl(n, "alvo", "alvos")} não OK`, picked: n => `${pl(n, "alvo escolhido", "alvos escolhidos")}`,
     rangeAria: "Intervalo de tempo", compare: "Comparar locais",
     chartTitle: "Latência, perda e rota", rawTitle: "Dados em tabela", loading: "A carregar…",
     base: b => `normal ${b}`, noBase: "sem base ainda", jitterSub: "média |Δ| entre respostas", lossSub: n => `última ronda · ${n} pings`,
@@ -576,6 +653,7 @@ const I18N = {
     smoke: n => `Dispersão dos ${n} pings`, lossLt: c => `Perda < ${c}`, routesL: "Rotas", lossAxis: "perda", routeAxis: "rota",
     waiting: "Ainda sem rondas. A primeira chega em 5 min.", noData: "Sem dados", minMax: "Mín – máx", clickTrace: "Clique para ver o traceroute",
     same: "= igual", changed: "mudou", added: "+ novo", removed: "− saiu", unknown: "? sem resposta", sameHop: "mesmo salto",
+    rateLimit: "limitação de ICMP", traceroute: "Traceroute · mtr", viewAria: "Vista", searchAria: "Pesquisar", httpErr: n => `Erro ${n} do servidor`,
     rlTip: "Este router deixa cair algumas respostas suas e os saltos a seguir não perdem nada, por isso está a limitar ICMP. O tráfego que passa por ele não se perde.",
     realTip: "A perda começa neste salto e continua até ao destino, por isso a avaria está aqui ou na ligação para aqui.",
     silentTip: "Não respondeu a ICMP (normal em muitos routers)", realStarts: "a perda começa aqui",
@@ -584,7 +662,7 @@ const I18N = {
     stuck: (h, ip) => `O traceroute pára depois do salto ${h} (${ip}) e não chega ao destino.`,
     noPrev: "Sem traceroute anterior.", sameHops: "Mesmos saltos", dest: "destino", now: "Agora", before: "Antes", goLatest: "ir para o mais recente", latest: "mais recente",
     fallback: "Este alvo nunca mudou de rota, por isso a comparação é com a ronda anterior.",
-    cAvg: "Média", cSd: "Desvio", cDelta: "Δ média", cHop: "Salto", cTime: "Hora", cMin: "Mín", cMax: "Máx",
+    cAvg: "Média", cSd: "Desvio", cDelta: "Δ média", cTime: "Hora", cMin: "Mín", cMax: "Máx",
     foot: "Perda num salto que os seguintes não têm é rate-limit de ICMP. A perda real começa num salto e continua até ao destino.",
     hopsTitle: "Latência por salto", hopsNow: "agora", hopsBefore: "antes", events: "Eventos", noTargetEvents: "Sem mudanças de estado ou de rota neste intervalo.",
     hopsChanged: n => pl(n, "salto mudou", "saltos mudaram"), nNew: n => pl(n, "novo", "novos"), nGone: n => pl(n, "saiu", "saíram"), nSilent: n => `${n} sem resposta`, asChanged: "caminho de AS mudou",
@@ -600,12 +678,24 @@ const I18N = {
     uSlow: "Sem versão nova ao fim de 5 minutos: veja o log do atualizador.", uFail: e => `A atualização não foi pedida: ${e}`,
     uClose: "Fechar", sVer: "Versão", sOld: v => `Não está na versão do servidor (v${v}): atualize este local`, sNoVer: "anterior à 0.15",
     noReply: "Sem resposta", releaseNotes: "O que mudou nesta versão",
-    sitesNav: "Locais", sSite: "Local", sKind: "Tipo", sIp: "Endereço público", sNet: "Rede", sCountry: "País", sPlace: "Sítio",
+    sitesNav: "Locais", sSite: "Local", sIp: "Endereço público", sNet: "Rede", sCountry: "País", sPlace: "Sítio",
     sCount: n => pl(n, "local", "locais"), sLast: "Última ronda", sTargets: "Alvos", sNote: "Nota", sProvider: "Operador",
     sLocal: "este servidor", sPush: "agente, envia", sPull: "agente, recolhido",
     sLede: "Cada local descobre o seu endereço público uma vez por hora (uma pergunta DNS aos servidores de nomes da Google); a rede e o país de onde é anunciado vêm da Team Cymru. Escreva um sítio, um país ou um operador onde o que foi encontrado estiver errado.",
     sLedeOff: "ASN=0: os locais não descobrem o endereço público, por isso só aparece o que for escrito aqui.",
     sWhyPassword: "Só leitura: defina PASSWORD para editar os locais aqui.", sWhyDemo: "Os locais da demo são fixos.",
+    sAdd: "Adicionar local", sAddTitle: "Novo local", sAddName: "Nome", sAddNameHelp: "Letras, algarismos, _ e -, até 32 caracteres. O nome \"all\" está reservado.",
+    sAddMake: "Gerar os textos", sAddBadName: "Use de 1 a 32 letras, algarismos, _ ou -, e não all.", sAddTaken: n => `${n} já é um local.`,
+    sAddOnce: "O token abaixo só é mostrado agora. O smoketrace não o guarda: vai para a definição AGENTS do servidor e para as definições deste local. Copie-o antes de sair desta página; a página só o mantém até sair.",
+    sAddMode: "Como chegam as rondas", sAddPush: "O local envia", sAddPull: "O servidor vai buscá-las", sAddSrv: "Endereço do servidor",
+    sAddLoop: "É um endereço de loopback: só este computador o alcança, por isso um agente noutro sítio não. Defina PUBLIC_URL no servidor com o endereço que os agentes usam.",
+    sAddHttp: "http simples pela internet envia o token sem cifra. Use https, através de um proxy inverso ou de uma VPN.",
+    sAddKeep: "<os locais atuais>", sAddAgentsT: "No servidor: acrescente isto a AGENTS e reinicie o servidor",
+    sAddAgentsHelp: "Mantenha as entradas dos locais atuais como estão: o marcador representa-as.",
+    sAddPullNote: "Troque this-site-address pelo endereço onde o servidor alcança este local (porta 8100, aberta só para o servidor).",
+    sAddDockerT: "No novo local, com Docker: um comando", sAddComposeT: "Ou um ficheiro compose, docker-compose.agent.yml", sAddEnvT: "E ao lado, o ficheiro .env",
+    sAddInstallT: "Ou em Debian ou Ubuntu com systemd", sAddInstallNote: "Transfere o script e depois instala o agente como serviço.",
+    sAddSelect: "Se Copiar não fizer nada, selecione o texto na sua caixa e copie com Ctrl+C ou Cmd+C.", sAddDone: "Concluído",
     sEditTitle: n => `Onde fica ${n}?`, sPlaceHelp: "Uma cidade, um edifício, um bastidor: o que disser onde está.",
     sCountryHelp: f => f ? `Duas letras. Encontrado: ${f}.` : "Duas letras, como PT.", sProviderHelp: f => f ? `Encontrado: ${f}.` : "O ISP ou alojamento.",
     sNoteHelp: "O que mais valer a pena saber: a ligação, a quem ligar.", sSaved: n => `${n} guardado.`, sNone: "Ainda não se sabe",
@@ -628,8 +718,8 @@ const I18N = {
     tMoveIni: "Guardar copia a lista para targets.json; alterações ao targets.ini deixam de ser lidas.",
     tMoveSmokeping: "Guardar copia os alvos do SmokePing para targets.json; alterações aos Targets do SmokePing deixam de ser lidas.",
     tFirst: "Adicione o primeiro com “Adicionar alvo”.", tOpen: "Adicione-os na página Alvos.",
-    fClear: (n, s) => s ? `Todos os ${n} alvos respondem normalmente a partir de ${s}.` : `Todos os ${n} alvos respondem normalmente.`,
-    fBad: (b, n) => `<b>${b} de ${n} alvos precisam de atenção.</b>`,
+    fClear: (n, s) => n === 1 ? (s ? `O alvo responde normalmente a partir de ${s}.` : "O alvo responde normalmente.") : s ? `Todos os ${n} alvos respondem normalmente a partir de ${s}.` : `Todos os ${n} alvos respondem normalmente.`,
+    fBad: (b, n) => `<b>${b} de ${n} alvos ${b === 1 ? "precisa" : "precisam"} de atenção.</b>`,
     fCluster: (n, w, loss) => loss ? `${n} deles perdem pacotes em ${w}.` : `${n} deles deixam de responder depois de ${w}.`,
     fLocal: s => `A maioria só se vê a partir de ${s}, por isso veja o uplink desse local.`,
     fStale: d => `Não chega nenhuma ronda há ${d}.`,
@@ -638,19 +728,37 @@ const I18N = {
     dSlow: (d, b) => `${d} ms mais lento do que o normal, ${b}.`, dMoved: (l, when) => `Na rota ${l} desde ${when}.`,
     dOk: (m, b) => b ? `Responde normalmente, ${m}; o normal é ${b}.` : `Responde normalmente, ${m}.`, dStale: d => `Sem dados há ${d}.`,
     hopW: (n, ip, as) => `salto ${n} (${ip}${as ? ", " + as : ""})`,
-    okOf: n => `de ${n}`, medianOf: m => `mediana ${m}`, worstAt: (n, p) => `${n} com ${p}`, refresh: "Atualizar agora",
+    okOf: n => `de ${n}`, medianOf: m => `mediana ${m}`, refresh: "Atualizar agora",
     searchChip: q => `Pesquisa “${q}”`, pickedChip: n => pl(n, "alvo escolhido", "alvos escolhidos"), remove: "Remover",
     offlineAt: a => `Sem ligação ao smoketrace. Os valores abaixo são de ${a}.`,
-    rmapNow: "agora", rmapBefore: "antes",
+    xBtn: "Exportar", xTitle: n => `Exportar: ${n}`, xCard: "Cartão", xPng: "Transferir PNG", xPrint: "Imprimir relatório", xCsv: "CSV dos pontos", xJson: "JSON do modelo",
+    xPriv: "Remover endereços e nomes privados", xPrivOn: "Endereços privados com os seus nomes, e o endereço público, o sítio e a nota de cada local, ficam fora de todos os resultados. Um alvo com endereço público mantém o nome.",
+    xPrivOff: "Desligado: mostra endereços privados (10.x, 172.16.x, 192.168.x, 100.64.x e semelhantes), os seus nomes inversos e o endereço público e o sítio de cada local. Partilhe só com quem deve ver.",
+    xTicket: "Número do ticket ou do circuito (opcional)", xTicketNo: "Ticket ou circuito", xMdTitle: "Markdown para um ticket", xMdHint: "Se a cópia não funcionar neste endereço, selecione o texto e copie com Ctrl+C.",
+    xDl: "Transferir Markdown", xNoTrace: "Precisa primeiro de um traceroute nesta página.", xHidden: "endereço oculto", xPrivate: "salto privado",
+    xSiteN: n => `Local ${n}`, xGroupN: n => `Grupo ${n}`, xTarget: "Alvo", xSince: "Perda desde", xNoLoss: "nenhuma agora", xAvgLoss: "média do período", xOk: "locais OK",
+    xLossAt: (n, rest) => `A perda começa no salto ${n}${rest}`, xHop1: p => `Perda no salto 1: ${p}`,
+    xRateLimit: "Perda só num salto do meio é limitação de ICMP: os saltos seguintes não perdem nada.",
+    xNoOrigin: "Há perda, mas o traceroute não mostra onde começa.",
+    xClean: "Sem perda neste período.", xNoData: "Não se mediu perda neste período.",
+    xPastLoss: "Houve perda antes neste período, nenhuma na última medição. Não se indica onde começou.", xReached: "A rota chega ao alvo.",
+    xLastHop: (n, rest) => `O último salto que responde é o ${n}${rest}`,
+    xMore: n => `e mais ${n}`, xMedianSince: at => `Mediana desde ${at}`, xLossSince: at => `Perda desde ${at}`, xOverPeriod: (p, d) => `${p} em ${d}`,
+    xReportTitle: n => `Relatório de latência e perdas: ${n}`,
+    xLimits: "O ICMP pode ser limitado, e o caminho de volta pode diferir do de ida. São medições deste período, não um veredicto sobre a rede de ninguém.",
+    xMeasured: (n, m, s) => `Medido em ${n} de ${m} locais durante ${s}.`, xMade: (z, when) => `smoketrace · ${z} · ${when}`,
+    xOthers: "Como veem os locais", xFigures: "Números", xWhat: "O que foi medido", xPeriod: "Período", xYes: "sim", xNo: "não",
+    xPrivState: "Endereços privados retirados", xHop: "Salto",
   },
 };
 const t = (k, ...a) => { const v = I18N[LANG][k] ?? I18N.en[k] ?? k; return typeof v === "function" ? v(...a) : v; };
 
 // ---------- formatting ----------
 const NB = " ";
-const ms = v => v == null ? "—" : v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : String(Math.round(v));
+const dec = s => LANG === "pt" ? s.replace(".", ",") : s;      // the decimal sign: the only place that picks it
+const ms = v => v == null ? "—" : dec(v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : String(Math.round(v)));
 const msU = v => v == null ? "—" : ms(v) + NB + "ms";
-const pct = v => v == null ? "—" : (v > 0 && v < 1 ? v.toFixed(1) : Math.round(v)) + NB + "%";
+const pct = v => v == null ? "—" : dec(v > 0 && v < 1 ? v.toFixed(1) : String(Math.round(v))) + NB + "%";
 const fT = new Intl.DateTimeFormat(LOC, { hour: "2-digit", minute: "2-digit" });
 const fD = new Intl.DateTimeFormat(LOC, { day: "2-digit", month: "2-digit" });
 const fDay = new Intl.DateTimeFormat(LOC, { weekday: "long", day: "numeric", month: "long" });
@@ -689,12 +797,14 @@ const worstOf = list => list.reduce((w, x) => SEV[x.status] > SEV[w] ? x.status 
 const BRANGES = [[21600, "6 h"], [86400, "24 h"], [604800, "7 d"]];
 const DRANGES = [[10800, "3 h"], [86400, "24 h"], [604800, "7 d"], [2592000, "30 d"]];
 const pick = (v, ok, d) => ok.map(String).includes(String(v)) ? (typeof d === "number" ? +v : v) : d;   // a saved choice, if still valid
+// the groups left open: a saved value that is not a list of names is ignored, not fatal
+const savedOpen = () => { try { const v = JSON.parse(store.get("treeOpen", "[]")); return Array.isArray(v) ? v.filter(x => typeof x === "string") : []; } catch { return []; } };
 const S = {
   b: null, bAt: 0, offline: false, src: store.get("src", ""), range: pick(store.get("brange"), BRANGES.map(r => r[0]), 86400),
   view: pick(store.get("view"), ["heat", "table", "cards"], "heat"), mode: pick(store.get("hmode"), ["status", "latency", "loss"], "status"),
   sort: pick(store.get("sort"), ["sev", "name", "lat", "loss", "jit", "base", "rc"], "sev"), grouped: store.get("grouped", "1") === "1", tshown: 0,
   f: { g: "", st: new Set(), p: new Set(), rc: false, q: "", ids: new Set() },
-  open: new Set(JSON.parse(store.get("treeOpen", "[]"))), shut: new Set(), cards: 60, minis: {}, minisKey: "", tl: "all", dash: "#/",
+  open: new Set(savedOpen()), shut: new Set(), cards: 60, minis: {}, minisKey: "", tl: "all", dash: "#/",
   id: null, det: null, detErr: null, drange: pick(store.get("range"), DRANGES.map(r => r[0]), 86400), sel: null, vs: "route", trace: null,
   hover: null, geo: null, cmp: null, showCmp: store.get("cmp", "0") === "1", hm: null, hmGeo: null,
   traceFor: undefined, fromDash: false, place: null,
@@ -712,7 +822,7 @@ const qsrc = id => { const s = srcFor(id); return s ? `&src=${encodeURIComponent
 async function api(path) {
   const r = await fetch(path, { cache: "no-store" });
   if (r.status === 401) { location.href = "/login"; throw new Error("sign in"); }
-  if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(t("httpErr", r.status)); e.status = r.status; throw e; }
   return r.json();
 }
 function setOffline(on) {
@@ -734,6 +844,7 @@ async function loadBoard() {
     try { b = await api(`/api/board?range=${range}${src ? `&src=${encodeURIComponent(src)}` : ""}`); }
     catch (e) { if (e.status !== 400 || !src) throw e; b = await api(`/api/board?range=${range}`); }   // a source that is gone
     if (tok !== REQ.board) return;
+    if (S.b && (b.source !== S.b.source || b.range !== S.b.range)) listTop();   // a new site or range: the list starts over
     S.b = b; S.src = b.source; S.bAt = Date.now(); setOffline(false);
     S.rf = b.refreshing ? (S.rf || 0) + 1 : 0;          // a newer one is being made: asked for again soon
     if (b.refreshing && S.rf <= 10) setTimeout(() => { if (tok === REQ.board) loadBoard(); }, 3000);
@@ -769,7 +880,7 @@ function renderUpd() {
 function updDialog() {
   const d = $("#udlg"), v = S.b.latest;
   const cmd = c => `<div class="cmd"><code>${esc(c)}</code><button class="btn" type="button" data-copy="${esc(c)}">${t("uCopy")}</button></div>`;
-  d.innerHTML = `<div class="tform"><h2>${t("uTitle", esc(v))}</h2>
+  d.innerHTML = `<div class="tform"><h2 id="udlgT">${t("uTitle", esc(v))}</h2>
     <p class="hint">${t("uLede", esc(v), esc(S.b.version))}</p>${cmd("docker compose pull && docker compose up -d")}
     <p class="hint">${t("uAgents")}</p>${cmd("docker compose -f docker-compose.agent.yml pull && docker compose -f docker-compose.agent.yml up -d")}
     ${S.b.can_update ? "" : `<p class="hint">${t("uHook")}</p>`}
@@ -824,10 +935,14 @@ function setFilters(fn) {
 const csv = v => new Set((v || "").split(",").filter(Boolean));
 function route() {
   const { path, p } = readHash();
+  hmArmed = null;
+  tableObs?.disconnect(); cardObs?.disconnect(); clearTimeout(miniTimer); wantMinis.clear();   // nothing from the page just left runs on
   const m = path.match(/^\/t\/([^/]+)$/);
   document.body.classList.remove("drawer");
   $("#tip").hidden = true;
   if ($("#tdlg").open) { TG.edit = null; $("#tdlg").close(); }
+  if ($("#udlg").open) $("#udlg").close();
+  if ($("#xdlg").open) $("#xdlg").close();
   const page = { "/targets": "targets", "/sites": "sites" }[path];
   if (page) {
     if (S.id == null && !S.tpage) S.place = { y: scrollY, hm: $("#hmScroll")?.scrollTop || 0, tw: $("#tw")?.scrollTop || 0 };
@@ -835,7 +950,7 @@ function route() {
     REQ.det++; REQ.trace++;
     window.scrollTo(0, 0);
     renderSide();
-    if (page === "targets") { renderTargets(); loadTargets(); } else { SI.edit = null; renderSites(); loadSites(); }
+    if (page === "targets") { renderTargets(); loadTargets(); } else { SI.edit = SI.add = null; renderSites(); loadSites(); }
     $("#view h1")?.focus({ preventScroll: true });
     return;
   }
@@ -887,6 +1002,9 @@ function favicon() {
   document.title = (n ? `(${n}) ` : "") + (S.id && S.det ? `${S.det.target.name} · smoketrace` : "smoketrace");
 }
 
+// a new order, view, site or range starts the list from the top; a refresh or a return to the overview keeps its place
+const listTop = () => { S.tshown = 0; S.cards = 60; for (const el of [$("#tw"), $("#hmScroll")]) if (el) el.scrollTop = 0; };
+
 // ---------- group tree ----------
 function tree(list) {
   const root = { name: "", path: "", kids: new Map(), items: [] };
@@ -918,7 +1036,7 @@ function renderSide() {
   };
   const nodeHtml = n => {
     const kids = [...n.kids.values()].sort(byWorst), open = S.open.has(n.path) || cur?.startsWith(n.path + " / ");
-    return `<div><button class="node" data-g="${esc(n.path)}" aria-current="${cur === n.path}">
+    return `<div><button class="node" data-g="${esc(n.path)}" aria-current="${cur === n.path}" ${kids.length ? `aria-expanded="${open}"` : ""}>
         <span class="chev ${open ? "open" : ""}" ${kids.length ? `data-tog="${esc(n.path)}"` : 'style="visibility:hidden"'}>${CHEV}</span>
         <span class="nm">${esc(n.name)}</span>${ct(n.items)}</button>
       ${kids.length && open ? `<div class="kids">${kids.map(nodeHtml).join("")}</div>` : ""}</div>`;
@@ -941,7 +1059,7 @@ async function postJSON(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (r.status === 401) { location.href = "/login"; throw new Error("sign in"); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || `HTTP ${r.status}`); e.field = j.field; throw e; }
+  if (!r.ok) { const e = new Error(j.error || t("httpErr", r.status)); e.field = j.field; throw e; }
   return j;
 }
 function renderTargets() {
@@ -974,8 +1092,8 @@ function renderTargetList() {
       <td class="hide-s muted">${by(x)}</td><td class="hide-s muted">${lim(x)}</td>
       <td class="act">${d.editable ? `<button class="link" data-tedit="${esc(x.id)}">${t("tEdit")}</button>` : ""}</td></tr>`).join("")).join("");
   $("#tcount").textContent = t("shown", list.length, d.targets.length);
-  $("#tlist").innerHTML = `${list.length ? `<div class="tw" id="ttw"><table class="tlist"><thead><tr><th><button>${t("cTarget")}</button></th><th><button>${t("tAddress")}</button></th>
-      <th class="hide-s"><button>${t("tProbe")}</button></th><th class="hide-s"><button>${t("tProbedBy")}</button></th><th class="hide-s"><button>${t("tLimits")}</button></th><th></th></tr></thead>
+  $("#tlist").innerHTML = `${list.length ? `<div class="tw" id="ttw"><table class="tlist"><thead><tr><th>${t("cTarget")}</th><th>${t("tAddress")}</th>
+      <th class="hide-s">${t("tProbe")}</th><th class="hide-s">${t("tProbedBy")}</th><th class="hide-s">${t("tLimits")}</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>` : empty(d.targets.length ? t("noMatchT") : t("noTargetsT"), d.editable && !d.targets.length ? t("tFirst") : "")}`;
 }
 function targetForm(d) {
@@ -984,7 +1102,7 @@ function targetForm(d) {
   const fld = (name, label, val, attrs = "", help = "", wide = false) => `<label class="fld ${wide ? "wide" : ""}"><span>${label}</span>
     <input name="${name}" value="${esc(val ?? "")}" ${attrs}>${help ? `<small>${help}</small>` : ""}<small class="ferr" data-for="${name}"></small></label>`;
   return `<form class="tform" id="tform" novalidate>
-    <h2>${isNew ? t("tAddTitle") : t("tEditTitle", esc(x.name))}</h2>
+    <h2 id="tdlgT">${isNew ? t("tAddTitle") : t("tEditTitle", esc(x.name))}</h2>
     <div class="fgrid">
       ${fld("group", t("cGroup"), x.group, 'list="tgroups" required autocomplete="off"', t("tGroupHelp"))}
       ${fld("name", t("tName"), x.name, "required autocomplete=\"off\"")}
@@ -1033,33 +1151,34 @@ function formTarget() {
     loss_warn: num("loss_warn"), loss_crit: num("loss_crit"), latency_warn: num("latency_warn") };
 }
 async function saveTarget(op) {
-  const body = op === "delete" ? { op, id: TG.edit.id } : { op, ...formTarget() };
+  if (TG.busy) return;
+  const edit = TG.edit, body = op === "delete" ? { op, id: edit.id } : { op, ...formTarget() };
   if (op === "save" && Object.entries(body).some(([k, v]) => typeof v === "number" && Number.isNaN(v))) {
     const k = Object.keys(body).find(k => Number.isNaN(body[k]));
     return showFieldError(k, t("tNumber"));
   }
-  TG.busy = true;
+  TG.busy = true; const sb = $("#tform [type=submit]"); if (sb) sb.disabled = true;
   try {
     const d = await postJSON("/api/targets", body);
-    TG.data = d; TG.saved = op === "delete" ? t("tRemoved", TG.edit.name) : t("tSaved", body.name);
-    const gone = op === "delete" && TG.edit.id === S.id;
+    TG.data = d; TG.saved = op === "delete" ? t("tRemoved", edit.name) : t("tSaved", body.name);
+    const gone = op === "delete" && edit.id === S.id;
     closeEditor();
     if (gone) toOverview();
     else { await loadBoard(); if (S.id) loadDetail(); }
   } catch (e) {
     if (e.message !== "sign in") showFieldError(e.field, e.message);
-  } finally { TG.busy = false; }
+  } finally { TG.busy = false; const again = $("#tform [type=submit]"); if (again) again.disabled = false; }
 }
 function showFieldError(field, msg) {
   document.querySelectorAll("#tform .ferr").forEach(el => { el.textContent = ""; });
   document.querySelectorAll("#tform [aria-invalid]").forEach(el => el.removeAttribute("aria-invalid"));
   const slot = field && $(`#tform .ferr[data-for="${field}"]`);
   if (slot) { slot.textContent = msg; $(`#tform [name="${field}"]`)?.setAttribute("aria-invalid", "true"); $(`#tform [name="${field}"]`)?.focus(); }
-  else $("#tformErr").textContent = msg;
+  else { const el = $("#tformErr"); if (el) el.textContent = msg; }     // the form may be gone by now
 }
 
 // ---------- sites: where each vantage point is ----------
-const SI = { data: null, err: null, edit: null, saved: "", busy: false };     // edit: a site's name
+const SI = { data: null, err: null, edit: null, add: null, saved: "", busy: false };     // edit: a site's name
 async function loadSites() {
   const tok = ++REQ.si;
   try { const d = await api("/api/sites"); if (tok !== REQ.si) return; SI.data = d; SI.err = null; }
@@ -1086,8 +1205,9 @@ function renderSites() {
       <td>${s.place ? esc(s.place) : dim("—")}${s.note ? `<div class="sub">${esc(s.note)}</div>` : ""}</td>
       <td class="hide-s muted">${last(s)}</td><td class="hide-s mono">${ver(s)}</td><td class="hide-s num">${s.targets}</td>
       <td class="act">${d.editable ? `<button class="link" data-sedit="${esc(s.name)}">${t("tEdit")}</button>` : ""}</td></tr>`).join("");
-  v.innerHTML = head(lede) + (SI.edit ? siteForm(d.sites.find(s => s.name === SI.edit)) : "")
-    + `<div class="ttools"><span class="count">${t("sCount", d.sites.length)}</span><span class="grow"></span>${SI.saved ? `<span class="count">${esc(SI.saved)}</span>` : ""}</div>
+  v.innerHTML = head(lede) + (SI.edit ? siteForm(d.sites.find(s => s.name === SI.edit)) : "") + (SI.add ? addPanel(d) : "")
+    + `<div class="ttools"><span class="count">${t("sCount", d.sites.length)}</span><span class="grow"></span>
+      ${d.editable && !SI.edit && !SI.add ? `<button class="btn" type="button" data-act="sadd">${t("sAdd")}</button>` : ""}${SI.saved ? `<span class="count">${esc(SI.saved)}</span>` : ""}</div>
     <div class="tw"><table class="tlist slist"><thead><tr><th>${t("sSite")}</th><th>${t("sIp")}</th><th>${t("sNet")}</th><th>${t("sCountry")}</th>
       <th>${t("sPlace")}</th><th class="hide-s">${t("sLast")}</th><th class="hide-s">${t("sVer")}</th><th class="hide-s num">${t("sTargets")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
   if (SI.edit) $("#sform [name=place]")?.focus();
@@ -1109,8 +1229,9 @@ function siteForm(s) {
   </form>`;
 }
 async function saveSite() {
+  if (SI.busy) return;
   const f = $("#sform"), val = n => f.elements[n].value.trim(), name = SI.edit;
-  SI.busy = true;
+  SI.busy = true; const sb = f.querySelector("[type=submit]"); if (sb) sb.disabled = true;
   try {
     SI.data = await postJSON("/api/sites", { name, place: val("place"), country: val("country"), provider: val("provider"), note: val("note") });
     SI.edit = null; SI.saved = t("sSaved", name);
@@ -1120,8 +1241,76 @@ async function saveSite() {
     document.querySelectorAll("#sform .ferr").forEach(el => { el.textContent = ""; });
     const slot = e.field && $(`#sform .ferr[data-for="${e.field}"]`);
     if (slot) { slot.textContent = e.message; f.elements[e.field].setAttribute("aria-invalid", "true"); f.elements[e.field].focus(); }
-    else $("#sformErr").textContent = e.message;
-  } finally { SI.busy = false; }
+    else { const el = $("#sformErr"); if (el) el.textContent = e.message; }
+  } finally { SI.busy = false; const again = $("#sform [type=submit]"); if (again) again.disabled = false; }
+}
+
+// The texts for one new site. Nothing here reaches the server: the token is made in this page and shown once.
+const NAME_JS = /^(?!all$)[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;     // the server's NAME_RE
+// private, link-local and VPN address space (100.64/10 is Tailscale and other overlays), .local names, one-word names
+const PRIVATE_HOST = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[f[cd])|\.(local|lan|home\.arpa)$|^[^.:]+$/i;
+function newToken() {                                          // 24 random bytes: 48 hex characters
+  return [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function addWarnings(srv) {
+  let u;
+  try { u = new URL(srv); } catch { return []; }
+  if (/^(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(u.hostname)) return [t("sAddLoop")];
+  return u.protocol === "http:" && !PRIVATE_HOST.test(u.hostname) ? [t("sAddHttp")] : [];
+}
+function snip(label, text, help = "") {
+  return `<div class="snipw"><div class="snip-head"><h3>${label}</h3><button class="btn" type="button" data-copy="${esc(text)}">${t("uCopy")}</button></div>
+    ${help ? `<p class="hint">${esc(help)}</p>` : ""}<pre class="snip" tabindex="0">${esc(text)}</pre></div>`;
+}
+function addPanel(d) {
+  const a = SI.add;
+  if (!a.token) return `<form class="tform" id="aform" novalidate><h2>${t("sAddTitle")}</h2>
+    <div class="fgrid"><label class="fld wide"><span>${t("sAddName")}</span>
+      <input name="name" value="${esc(a.name)}" maxlength="32" autocomplete="off" spellcheck="false" class="mono" aria-describedby="aNameH">
+      <small id="aNameH">${t("sAddNameHelp")}</small></label></div>
+    <p class="hint ferr-all" id="aformErr" role="alert"></p>
+    <div class="factions"><button class="btn primary" type="submit">${t("sAddMake")}</button>
+      <button class="btn" type="button" data-act="sacancel">${t("tCancel")}</button></div></form>`;
+  const srv = d.public_url || location.origin, name = a.name, tok = a.token, pull = a.pull;
+  const others = d.sites.filter(s => s.kind !== "local").map(s => s.name);       // their tokens are not in this page
+  const entry = pull ? `${name}=${tok}@http://<this-site-address>:8100` : `${name}=${tok}`;
+  const agents = `AGENTS=${[...(others.length ? [t("sAddKeep")] : []), entry].join(",")}`;
+  const link = pull ? "LISTEN: 0.0.0.0:8100" : `SERVER: ${srv}`;
+  const run = `docker run -d --name smoketrace-agent --restart unless-stopped --network host --pids-limit 512 --read-only --cap-drop ALL --cap-add NET_RAW --security-opt no-new-privileges:true ${pull ? "-e LISTEN=0.0.0.0:8100" : `-e SERVER=${srv}`} -e TOKEN=${tok} ghcr.io/st-devpt/smoketrace:latest`;
+  const compose = ["services:", "  smoketrace-agent:", "    image: ghcr.io/st-devpt/smoketrace:latest", "    container_name: smoketrace-agent",
+    "    restart: unless-stopped", "    network_mode: host", "    pids_limit: 512", "    environment:",
+    "      TOKEN: ${TOKEN:?put TOKEN in a file named .env next to this one}", `      ${link}`,
+    "    read_only: true", "    cap_drop: [ALL]", "    cap_add: [NET_RAW]", '    security_opt: ["no-new-privileges:true"]'].join("\n");
+  const get = "curl -fsSLO https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/install.sh";
+  const inst = pull ? `sudo env TOKEN=${tok} sh install.sh --agent --listen 0.0.0.0:8100 --name ${name}`
+    : `sudo env TOKEN=${tok} sh install.sh --agent --server ${srv} --name ${name}`;
+  return `<section class="tform" id="aresult" aria-labelledby="aresT" tabindex="-1">
+    <h2 id="aresT">${t("sAddTitle")}: ${esc(name)}</h2>
+    <p class="hint">${t("sAddOnce")}</p>
+    ${addWarnings(srv).map(w => `<p class="hint warn-t" role="alert">${esc(w)}</p>`).join("")}
+    <div class="seg" role="group" aria-label="${t("sAddMode")}" style="margin-top:14px">
+      <button type="button" data-act="smode" data-m="push" aria-pressed="${!pull}">${t("sAddPush")}</button>
+      <button type="button" data-act="smode" data-m="pull" aria-pressed="${pull}">${t("sAddPull")}</button></div>
+    <p class="hint">${t("sAddSrv")}: <code>${esc(srv)}</code></p>
+    ${snip(t("sAddAgentsT"), agents, pull ? t("sAddPullNote") : t("sAddAgentsHelp"))}
+    ${snip(t("sAddDockerT"), run)}
+    ${snip(t("sAddComposeT"), compose)}
+    ${snip(t("sAddEnvT"), `TOKEN=${tok}`)}
+    ${snip(t("sAddInstallT"), `${get}\n${inst}`, t("sAddInstallNote"))}
+    <p class="hint">${t("sAddSelect")}</p>
+    <div class="factions"><button class="btn" type="button" data-act="sacancel">${t("sAddDone")}</button></div>
+  </section>`;
+}
+function makeSiteTexts() {
+  const f = $("#aform"), name = f.elements.name.value.trim(), taken = SI.data.sites.some(s => s.name === name);
+  if (!NAME_JS.test(name) || taken) {
+    $("#aformErr").textContent = taken ? t("sAddTaken", name) : t("sAddBadName");
+    f.elements.name.setAttribute("aria-invalid", "true"); f.elements.name.focus();
+    return;
+  }
+  SI.add = { name, pull: SI.add.pull, token: newToken() };
+  renderSites();
+  $("#aresult")?.focus();
 }
 
 // ---------- filtering ----------
@@ -1159,8 +1348,11 @@ function renderDash() {
       <section class="kpis">${'<div class="kpi"><div class="cap"><span class="sk"></span></div><div class="v"><span class="sk" style="height:28px;width:3ch"></span></div><div class="s"><span class="sk w2"></span></div></div>'.repeat(6)}</section>`;
     return;
   }
-  if (!S.b.targets.length) { v.dataset.page = "empty"; v.innerHTML = head(t("overview")) + empty(t("noTargetsT"), `${t("noTargetsB")} <a href="#/targets">${t("tOpen")}</a>`); return; }
+  if (!S.b.targets.length) { v.dataset.page = "empty";
+    v.innerHTML = head(t("overview")) + empty(t("noTargetsT"), S.b.editable ? `<button class="btn" data-act="tadd">${t("tAdd")}</button>` : `${t("noTargetsB")} <a href="#/targets">${t("tOpen")}</a>`); return; }
   const keepTop = $("#hmScroll")?.scrollTop || 0, keepTw = $("#tw")?.scrollTop || 0;   // a refresh keeps the place
+  const fz = document.activeElement, keepFocus = $("#view")?.contains(fz) ? (fz.id ? `#${fz.id}`
+    : fz.matches("a.nm") && fz.closest("[data-open]") ? `[data-open="${CSS.escape(fz.closest("[data-open]").dataset.open)}"] a.nm` : "") : "";
   v.dataset.page = "dash";
   const b = S.b, sc = scoped(), list = shownList();
   S.hm = null;
@@ -1183,6 +1375,7 @@ function renderDash() {
   if (S.view === "heat" && list.length) { buildHeat(list); sizeHeat(); $("#hmScroll").scrollTop = keepTop; drawHeat(); }
   if (S.view === "cards") watchCards();
   if ($("#tw")) { $("#tw").scrollTop = keepTw; watchTable(); }
+  if (keepFocus) $(keepFocus)?.focus({ preventScroll: true });
 }
 
 function kpis(sc) {
@@ -1202,15 +1395,18 @@ function kpis(sc) {
        <div class="s">${t("routesS", moved.length)}</div></button>`;
 }
 // the screen's one finding, from the data in view
+// the clusters that show for the targets in view: the biggest first; a cluster of one target is no cluster
+const clustersIn = ids => S.b.clusters.map(c => ({ ...c, targets: c.targets.filter(id => ids.has(id)) }))
+  .filter(c => c.targets.length > 1).sort((a, z) => z.targets.length - a.targets.length);
 function finding(sc) {
   const b = S.b, ids = new Set(sc.map(x => x.id)), c = counts(sc), bad = c.down + c.crit + c.warn;
   if (sc.length && c.stale === sc.length) return t("fStale", dur(3 * b.step));
   if (!bad) return t("fClear", sc.length, b.sources.length > 1 ? (S.src === ALL ? t("allSitesS") : esc(S.src)) : "");
   const out = [t("fBad", bad, sc.length)];
-  const k = b.clusters.map(x => ({ ...x, n: x.targets.filter(id => ids.has(id)).length })).filter(x => x.n > 1).sort((a, z) => z.n - a.n)[0];
+  const k = clustersIn(ids)[0];
   if (b.local && bad > 1) out.push(t("fLocal", esc(b.local)));
-  else if (k) out.push(t("fCluster", k.n, `<span class="mono">${esc(hopIp(k.hop))}</span>${k.hop.as_name ? ` (${esc(asName(k.hop.as_name))})` : ""}`, k.hop.why === "loss"),
-    `<button class="link" data-ids="${esc(k.targets.filter(id => ids.has(id)).join(","))}">${t("filterThem")}</button>`);
+  else if (k) out.push(t("fCluster", k.targets.length, `<span class="mono">${esc(hopIp(k.hop))}</span>${k.hop.as_name ? ` (${esc(asName(k.hop.as_name))})` : ""}`, k.hop.why === "loss"),
+    `<button class="link" data-ids="${esc(k.targets.join(","))}">${t("filterThem")}</button>`);
   return out.join(" ");
 }
 const hopWhere = h => t("hopW", h.ttl, `<span class="mono">${esc(hopIp(h))}</span>`, h.as_name ? esc(asName(h.as_name)) : "");
@@ -1224,7 +1420,7 @@ function targetsHead(sc, list) {
   const sorts = [["sev", "sSev"], ["name", "sName"], ["lat", "sLat"], ["loss", "sLoss"], ["jit", "sJit"], ["base", "sBase"], ["rc", "sRc"]];
   const filtered = S.f.st.size || S.f.p.size || S.f.rc || S.f.q || S.f.ids.size;
   return `<div class="ph"><h2>${t("targetsH")}</h2><span class="count">${t("shown", list.length, sc.length)}</span><span class="grow"></span>
-      <span class="seg" role="group">${[["heat", "vHeat"], ["table", "vTable"], ["cards", "vCards"]].map(([k, l]) => `<button data-view="${k}" aria-pressed="${S.view === k}">${t(l)}</button>`).join("")}</span>
+      <span class="seg" role="group" aria-label="${t("viewAria")}">${[["heat", "vHeat"], ["table", "vTable"], ["cards", "vCards"]].map(([k, l]) => `<button data-view="${k}" aria-pressed="${S.view === k}">${t(l)}</button>`).join("")}</span>
       <span class="seg" role="group" aria-label="${t("rangeAria")}">${BRANGES.map(([s, l]) => `<button data-brange="${s}" aria-pressed="${S.range === s}">${l}</button>`).join("")}</span></div>
     <div class="fbar">${st}${pr}<span class="grow"></span>
       ${filtered ? `<button class="link" data-act="clear">${t("clear")}</button>` : ""}
@@ -1237,13 +1433,13 @@ function mainView(list) {
   if (S.view === "cards") return cardsHtml(list);
   const modes = [["status", "mStatus"], ["latency", "mLat"], ["loss", "mLoss"]];
   return `<div class="hmbar"><span>${t("colourBy")}</span>
-      <span class="seg" role="group">${modes.map(([k, l]) => `<button data-mode="${k}" aria-pressed="${S.mode === k}">${t(l)}</button>`).join("")}</span>
+      <span class="seg" role="group" aria-label="${t("colourBy")}">${modes.map(([k, l]) => `<button data-mode="${k}" aria-pressed="${S.mode === k}">${t(l)}</button>`).join("")}</span>
       <span class="grow"></span>${heatLegend()}</div>
     <div class="hm-scroll" id="hmScroll"><canvas id="hm" aria-label="${t("heatTitle")}"></canvas><div id="hmSpacer"></div></div>`;
 }
 function heatLegend() {
   const items = S.mode === "latency" ? [["--lat-0", t("usual")], ["--lat-1", "×1.5"], ["--lat-2", "×2.5"]]
-    : S.mode === "loss" ? [["--cell-ok", "0 %"], ["--cell-warn", `< ${S.b.loss_crit} %`], ["--cell-crit", `≥ ${S.b.loss_crit} %`], ["--cell-down", "100 %"]]
+    : S.mode === "loss" ? [["--cell-ok", "0 %"], ["--cell-warn", `< ${dec(String(S.b.loss_crit))} %`], ["--cell-crit", `≥ ${dec(String(S.b.loss_crit))} %`], ["--cell-down", "100 %"]]
     : [["--cell-ok", t("ok")], ["--cell-warn", t("warn")], ["--cell-crit", t("crit")], ["--cell-down", t("down")]];
   return `<span class="legend">${items.map(([c, l]) => `<span><i style="--c:var(${c})"></i>${esc(l)}</span>`).join("")}
     <span><i class="dash"></i>${t("noDataCell")}</span><span><i class="tick"></i>${t("routeTick")}</span></span>`;
@@ -1290,11 +1486,16 @@ function heatColors() {
     lat0: v("--lat-0"), lat1: v("--lat-1"), lat2: v("--lat-2"), ink: v("--ink"), ink2: v("--ink-2"), ink3: v("--ink-3"),
     bg: v("--bg"), panel2: v("--panel-2"), line: v("--line"), hover: v("--hover"), accent: v("--accent") };
 }
+// a canvas's bitmap is reallocated only when its size changes: assigning width clears it and costs a re-layout
+function sizeCanvas(cv, W, H, dpr) {
+  const bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+}
 function drawHeat() {
   const sc = $("#hmScroll"), cv = $("#hm");
   if (!sc || !cv || !S.b) return;
   const W = sc.clientWidth, H = sc.clientHeight, dpr = devicePixelRatio || 1;
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  sizeCanvas(cv, W, H, dpr);
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); g.textBaseline = "middle";
   const C = heatColors(), F = "Archivo, system-ui, sans-serif", M = "'Plex Mono', ui-monospace, monospace";
@@ -1342,7 +1543,8 @@ function drawHeat() {
   for (let ts = Math.ceil((S.b.start - off) / step) * step + off; ts <= S.b.start + span; ts += step) {
     const xx = x0 + (ts - S.b.start) / span * (x1 - x0), d = new Date(ts * 1000);
     g.fillRect(xx, HM.head - 6, 1, 5);
-    g.fillText(step >= 86400 || (d.getHours() === 0 && d.getMinutes() === 0) ? fD.format(d) : fT.format(d), xx, 12);
+    const lab = step >= 86400 || (d.getHours() === 0 && d.getMinutes() === 0) ? fD.format(d) : fT.format(d);
+    g.fillText(lab, Math.min(xx, W - g.measureText(lab).width / 2), 12);
   }
   g.textAlign = "left"; g.font = `500 11.5px ${F}`;
   g.fillText(t("cTarget"), narrow ? 4 : 10, 12);
@@ -1376,9 +1578,13 @@ function heatHit(e) {
   return { row, cell };
 }
 function placeTip(e) {
-  const tip = $("#tip"), w = tip.offsetWidth, h = tip.offsetHeight;
-  tip.style.left = (e.clientX + 16 + w > innerWidth ? e.clientX - 16 - w : e.clientX + 16) + "px";
-  tip.style.top = Math.min(innerHeight - h - 8, e.clientY + 14) + "px";
+  const tip = $("#tip");
+  tip.style.left = tip.style.top = "0";                  // measure at the corner, not where the last tip was
+  const w = tip.offsetWidth, h = tip.offsetHeight, vw = document.documentElement.clientWidth;
+  const x = e.clientX + 16 + w > vw ? e.clientX - 16 - w : e.clientX + 16;
+  const y = e.pointerType === "touch" ? e.clientY - h - 24 : e.clientY + 14;     // a finger hides what is under it: above it
+  tip.style.left = Math.max(8, Math.min(x, vw - w - 8)) + "px";
+  tip.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + "px";
 }
 function heatTip(e, hit) {
   const tip = $("#tip");
@@ -1388,7 +1594,7 @@ function heatTip(e, hit) {
   let html;
   if (r.g != null) {
     const bad = i == null ? r.items.filter(x => x.status !== "ok") : r.items.filter(x => x.sev[i] !== "." && x.sev[i] > "0");
-    html = `<b>${esc(r.g)}</b> <span class="muted">${r.items.length} ${t("groupCell")}</span>${when}
+    html = `<b>${esc(r.g)}</b> <span class="muted">${t("nTargets", r.items.length)}</span>${when}
       <dl><dt>${t("membersBad", bad.length)}</dt><dd>${bad.slice(0, 5).map(x => esc(x.name)).join("<br>") || "—"}${bad.length > 5 ? "<br>…" : ""}</dd></dl>`;
   } else {
     const x = r.x;
@@ -1418,7 +1624,7 @@ function rowHtml(x, cols) {
   const seen = x.by_source ? `<td><span class="dots">${Object.entries(x.by_source).map(([s, st]) => `<span title="${esc(s)}: ${t(st)}">${icon(st)}${esc(s)}</span>`).join("")}</span></td>` : (S.b.sources.length > 1 ? "<td></td>" : "");
   return `<tr data-open="${esc(x.id)}">
     <td><span class="st ${x.status === "ok" ? "quiet" : ""}">${icon(x.status)}${t(x.status)}</span></td>
-    <td><span class="nm">${esc(x.name)}</span><span class="sub">${hostOf(x)}</span></td>
+    <td><a class="nm" href="#/t/${encodeURIComponent(x.id)}">${esc(x.name)}</a><span class="sub">${hostOf(x)}</span></td>
     ${S.grouped ? "" : `<td class="muted">${esc(x.group)}</td>`}
     <td class="num mono">${msU(x.median)}${delta}</td><td class="num mono hide-s">${msU(x.jitter)}</td>
     <td class="num mono" style="${x.loss > 0 ? "font-weight:700" : ""}">${pct(x.loss)}</td>
@@ -1434,9 +1640,9 @@ function tableHtml(list) {
   const n = Math.max(TCHUNK, S.tshown);
   const body = TROWS.slice(0, n).map(trow).join("") + (n < TROWS.length ? `<tr id="tmore"><td colspan="${span}" class="dim">${t("loading")}</td></tr>` : "");
   return `<div class="tw" id="tw" style="max-height:${Math.max(420, innerHeight - 200)}px;overflow:auto"><table><thead><tr>
-    ${sortBtn("sev", "status")}${sortBtn("name", "cTarget")}${S.grouped ? "" : `<th><button>${t("cGroup")}</button></th>`}
+    ${sortBtn("sev", "status")}${sortBtn("name", "cTarget")}${S.grouped ? "" : `<th>${t("cGroup")}</th>`}
     ${sortBtn("lat", "cMedian", "num")}${sortBtn("jit", "cJitter", "num hide-s")}${sortBtn("loss", "cLoss", "num")}
-    <th class="hide-s"><button>${t("cStrip")}</button></th>${sortBtn("rc", "cRoutes", "hide-s")}${multi ? `<th><button>${t("cSeen")}</button></th>` : ""}
+    <th class="hide-s">${t("cStrip")}</th>${sortBtn("rc", "cRoutes", "hide-s")}${multi ? `<th>${t("cSeen")}</th>` : ""}
     ${S.b.editable ? "<th></th>" : ""}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 function trow(r) {
@@ -1466,7 +1672,7 @@ function cardsHtml(list) {
   return `<div class="cards">${shown.map(x => {
     const d = x.median != null && x.baseline ? x.median - x.baseline : 0, up = d >= Math.max(2, (x.baseline || 0) * .2);
     return `<article class="card ${x.status !== "ok" ? "bad" : ""}" style="--c:var(--${x.status})" data-open="${esc(x.id)}" data-card="${esc(x.id)}">
-      <div class="top">${icon(x.status)}<span class="nm">${esc(x.name)}</span>${x.route_changes ? `<span class="vendor" title="${t("routes")}">${SWAP}${x.route_changes}</span>` : ""}</div>
+      <div class="top">${icon(x.status)}<a class="nm" href="#/t/${encodeURIComponent(x.id)}">${esc(x.name)}</a>${x.route_changes ? `<span class="vendor" title="${t("routes")}">${SWAP}${x.route_changes}</span>` : ""}</div>
       <div class="grp">${esc(x.group)}</div>
       <div class="cmain"><div class="big ${up ? "hot" : ""}">${x.median == null ? `<span class="nv">${t(x.status === "stale" ? "noData" : "noReply")}</span>` : `${ms(x.median)}<small>ms</small>`}</div>
         <dl><div><dt>${t("cLoss")}</dt><dd>${pct(x.loss)}</dd></div><div><dt>${t("cJitter")}</dt><dd>${msU(x.jitter)}</dd></div><div><dt>${t("usualK")}</dt><dd>${msU(x.baseline)}</dd></div></dl></div>
@@ -1477,9 +1683,12 @@ function cardsHtml(list) {
 }
 let cardObs = null, miniTimer = 0;
 const wantMinis = new Set();
+// what the card lines were fetched for: a board, a range or a site change makes every line stale
+const minisKey = () => `${S.src}|${S.range}|${S.bAt}`;
+const RETRIED = new Set();     // ids whose batch failed once: asked for again once, not forever
 function watchCards() {
-  const key = `${S.src}|${S.range}|${S.bAt}`;
-  if (key !== S.minisKey) { S.minis = {}; S.minisKey = key; }
+  const key = minisKey();
+  if (key !== S.minisKey) { S.minis = {}; S.minisKey = key; wantMinis.clear(); RETRIED.clear(); }
   cardObs?.disconnect();
   cardObs = new IntersectionObserver(es => {
     for (const e of es) if (e.isIntersecting) { const id = e.target.dataset.card; S.minis[id] ? drawMini(e.target) : wantMinis.add(id); }
@@ -1488,22 +1697,26 @@ function watchCards() {
   document.querySelectorAll("[data-card]").forEach(el => cardObs.observe(el));
 }
 async function fetchMinis() {
-  if (!wantMinis.size) return;
-  const ids = [...wantMinis].slice(0, 120);
+  if (!wantMinis.size || S.view !== "cards" || S.id || S.tpage) return;
+  const key = minisKey(), range = S.range, ids = [...wantMinis].slice(0, 120);     // 120 a request; the rest follow
   ids.forEach(i => wantMinis.delete(i));
   const bySrc = new Map();               // with every site at once, each target's line comes from its own site
   for (const id of ids) { const s = srcFor(id); if (!bySrc.has(s)) bySrc.set(s, []); bySrc.get(s).push(id); }
   try {
-    for (const got of await Promise.all([...bySrc].map(([s, xs]) => api(`/api/minis?range=${S.range}${s ? `&src=${encodeURIComponent(s)}` : ""}&ids=${xs.map(encodeURIComponent).join(",")}`))))
-      Object.assign(S.minis, got);
+    for (const got of await Promise.all([...bySrc].map(([s, xs]) => api(`/api/minis?range=${range}${s ? `&src=${encodeURIComponent(s)}` : ""}&ids=${xs.map(encodeURIComponent).join(",")}`))))
+      if (key === minisKey()) Object.assign(S.minis, got);
+    if (key !== minisKey()) return;      // the board or the range moved on while this was in flight: its cards are gone
     ids.forEach(id => { const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`); if (el) drawMini(el); });
-  } catch {}
+  } catch {
+    ids.forEach(id => { if (!RETRIED.has(id)) { RETRIED.add(id); wantMinis.add(id); } });
+  }
+  if (wantMinis.size) miniTimer = setTimeout(fetchMinis, 0);
 }
 function drawMini(el) {
   const cv = el.querySelector("canvas"), pts = S.minis[el.dataset.card] || [];
   const W = cv.clientWidth, H = 56, dpr = devicePixelRatio || 1;
-  cv.width = W * dpr; cv.height = H * dpr;
-  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  sizeCanvas(cv, W, H, dpr);
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const vals = pts.flatMap(p => [p[1], p[3]]).filter(v => v != null).sort((a, b) => a - b);
   if (!vals.length) return;
   const hi = vals[Math.floor((vals.length - 1) * .97)] * 1.08 || 1, lo = vals[0] * .85, bw = W / pts.length;   // the shape, not the zero line
@@ -1523,7 +1736,9 @@ function problemsHtml(sc) {
   const probs = b.problems.filter(p => ids.has(p.id)).sort((a, c) => SEV[c.status] - SEV[a.status] || (a.since || 0) - (c.since || 0));
   const banners = [];
   if (b.local && probs.length > 1) banners.push(`<div class="alert" style="--c:var(--warn)">${icon("warn")}<div><b>${t("localT", esc(b.local))}</b>${t("localS")}</div></div>`);
-  for (const c of b.clusters.filter(c => c.targets.filter(id => ids.has(id)).length > 1).sort((a, z) => z.targets.length - a.targets.length).slice(1, 3)) {
+  const c = counts(sc), bad = c.down + c.crit + c.warn;
+  const lede = b.local && bad > 1 ? 0 : 1;      // the lede names the first cluster, unless it names the local site instead
+  for (const c of clustersIn(ids).slice(lede, lede + 2)) {
     const h = c.hop, where = `${hopIp(h)}${h.asn ? ` · ${h.asn}${h.as_name ? " " + asName(h.as_name) : ""}` : ""}`;
     banners.push(`<div class="alert" style="--c:var(--crit)">${icon("crit")}<div><b>${t("cluster", c.targets.length, esc(where))}</b>${t("clusterS")}
       <br><button data-ids="${esc(c.targets.join(","))}">${t("filterThem")}</button></div></div>`);
@@ -1555,7 +1770,7 @@ function eventText(e, m) {
   const x = m.get(e.target);
   if (!x) return "";
   const from = S.b.source === ALL && e.source ? ` <span class="dim">· ${esc(e.source)}</span>` : "";
-  if (e.kind === "route") return `${SWAP}<span class="tx"><b>${esc(x.name)}</b> <span>${t("route")} ${esc(e.from)}${ARROW}${esc(e.to)}${from}</span></span>`;
+  if (e.kind === "route") return `${SWAP}<span class="tx"><b>${esc(x.name)}</b> <span>${e.from == null ? t("routeTick") : `${t("route")} ${esc(e.from)}${ARROW}${esc(e.to)}`}${from}</span></span>`;
   return `${icon(e.to)}<span class="tx"><b>${esc(x.name)}</b> <span>${t(e.from)}${ARROW}${t(e.to)}${from}</span></span>`;
 }
 function timelineHtml(sc) {
@@ -1567,10 +1782,11 @@ function timelineHtml(sc) {
     if (!txt) continue;
     const d = fDay.format(new Date(e.ts * 1000));
     if (d !== day) { body += `<h4>${esc(d)}</h4>`; day = d; }
-    body += `<button class="ev" ${e.target ? `data-open="${esc(e.target)}" data-at="${e.ts}"` : ""}><span class="tm">${at(e.ts, fT)}</span>${txt}</button>`;
+    body += e.target ? `<button class="ev" data-open="${esc(e.target)}" data-at="${e.ts}"><span class="tm">${at(e.ts, fT)}</span>${txt}</button>`
+      : `<div class="ev"><span class="tm">${at(e.ts, fT)}</span>${txt}</div>`;
   }
   return `<div class="ph"><h2>${t("timeline")}</h2><span class="grow"></span>
-      <span class="seg" role="group">${[["all", "tAll"], ["status", "tStatus"], ["route", "tRoutes"]].map(([k, l]) => `<button data-tl="${k}" aria-pressed="${S.tl === k}">${t(l)}</button>`).join("")}</span></div>
+      <span class="seg" role="group" aria-label="${t("timeline")}">${[["all", "tAll"], ["status", "tStatus"], ["route", "tRoutes"]].map(([k, l]) => `<button data-tl="${k}" aria-pressed="${S.tl === k}">${t(l)}</button>`).join("")}</span></div>
     <div class="tl">${body || `<div class="empty" style="padding:20px 0;text-align:left">${t("noEvents")}</div>`}</div>`;
 }
 
@@ -1642,7 +1858,7 @@ function renderDetail() {
   const crumbs = x.group.split(" / ").map((part, i, a) => `<span>/</span><a href="#/?g=${encodeURIComponent(a.slice(0, i + 1).join(" / "))}">${esc(part)}</a>`).join("");
   $("#dhead").innerHTML = `<div><nav class="crumbs"><a href="${S.dash}" data-act="overview">${t("overview")}</a>${crumbs}</nav><h1 tabindex="-1">${esc(x.name)}</h1>
       <p class="lede"><span class="mono">${hostOf(x)}</span> · ${targetFinding(d)}</p></div>
-    <div class="head-meta">${pill(x.status)}${S.b?.editable ? `<button class="btn" data-tedit="${esc(x.id)}">${t("tEdit")}</button>` : ""}${liveHtml()}${refreshBtn()}${srcSeg()}</div>`;
+    <div class="head-meta">${pill(x.status)}${S.b?.editable ? `<button class="btn" data-tedit="${esc(x.id)}">${t("tEdit")}</button>` : ""}${xBtn()}${liveHtml()}${refreshBtn()}${srcSeg()}</div>`;
   const rangeLbl = DRANGES.find(r => r[0] === S.drange)?.[1] || "";
   const tile = (i, k, val, s, hot) => `<div class="kpi ${hot ? "hot" : ""}" ${hot ? `style="--c:var(--${hot})"` : ""}><div class="cap">${k}</div><div class="v">${val}</div><div class="s">${s}</div></div>`;
   const d2 = x.median != null && x.baseline ? x.median - x.baseline : 0;
@@ -1658,7 +1874,7 @@ function renderDetail() {
   $("#legend").innerHTML = `<span><i class="lg-line" style="--c:var(--accent)"></i>${t("cMedian")}${others.length ? ` · ${esc(d.source)}` : ""}</span>
     ${others.map((s, k) => `<span><i class="lg-line" style="--c:var(--src-${Math.min(k + 2, 3)})"></i>${esc(s.name)}</span>`).join("")}
     <span><i class="lg-smoke"></i>${t("smoke", d.pings)}</span>
-    <span><i class="lg-sq" style="--c:var(--cell-warn)"></i>${esc(t("lossLt", d.loss_crit + NB + "%"))}</span><span><i class="lg-sq" style="--c:var(--cell-crit)"></i>≥ ${d.loss_crit}${NB}%</span>
+    <span><i class="lg-sq" style="--c:var(--cell-warn)"></i>${esc(t("lossLt", dec(String(d.loss_crit)) + NB + "%"))}</span><span><i class="lg-sq" style="--c:var(--cell-crit)"></i>≥ ${dec(String(d.loss_crit))}${NB}%</span>
     ${routes.length ? `<span>${t("routesL")} ${routes.map(s => rb(s.label, s.route)).join(" ")}</span>` : ""}`;
   favicon(); drawChart(); renderTrace(); renderHops(); renderEvents();
   if ($("#rawd").open) renderRaw();
@@ -1695,7 +1911,7 @@ function niceTicks(max) {
   for (let v = 0; v < max + step * .999; v += step) out.push(+v.toFixed(6));
   return out;
 }
-const fmtTick = v => v >= 10 ? String(Math.round(v)) : String(+v.toFixed(2));
+const fmtTick = v => dec(v >= 10 ? String(Math.round(v)) : String(+v.toFixed(2)));
 function segAt(ts) {
   const segs = S.det?.segments || [];
   for (let i = segs.length - 1; i >= 0; i--) if (segs[i].from <= ts) return segs[i];
@@ -1705,7 +1921,7 @@ function drawChart() {
   const cv = $("#chart"), d = S.det;
   if (!cv) return;
   const W = cv.parentElement.clientWidth, H = L.t + L.ph + L.g1 + L.lh + L.g2 + L.rh + L.ax, dpr = devicePixelRatio || 1;
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.height = H + "px";
+  sizeCanvas(cv, W, H, dpr); cv.style.height = H + "px";
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const C = Object.fromEntries(["--ink", "--ink-2", "--ink-3", "--grid", "--axis", "--bg", "--smoke", "--cell-warn", "--cell-crit", "--cell-down", "--accent"].map(n => [n, cssv(n)]));
@@ -1774,7 +1990,8 @@ function drawChart() {
   for (let tt = Math.ceil((from - off) / step) * step + off; tt <= to; tt += step) {
     const x = Math.round(X(tt)) + .5, dt = new Date(tt * 1000);
     line(x, ry1 + 2, x, ry1 + 6);
-    g.fillText(step >= 86400 || (dt.getHours() === 0 && dt.getMinutes() === 0) ? fD.format(dt) : fT.format(dt), x, ry1 + 16);
+    const lab = step >= 86400 || (dt.getHours() === 0 && dt.getMinutes() === 0) ? fD.format(dt) : fT.format(dt);
+    g.fillText(lab, Math.min(x, W - g.measureText(lab).width / 2), ry1 + 16);      // the last one is not cut at the edge
   }
   const sel = S.trace?.cur?.ts;
   if (sel != null && sel >= from) {
@@ -1789,7 +2006,9 @@ function drawChart() {
     if (hp[1] != null) { g.beginPath(); g.arc(x, Y(hp[1]), 4, 0, 7); g.fillStyle = C["--accent"]; g.fill(); g.lineWidth = 2; g.strokeStyle = C["--bg"]; g.stroke(); }
   }
   S.geo = { x0, x1, X, bw, W };
-  cv.setAttribute("aria-label", t("chartLbl", d.target.name, msU(Math.min(...meds)), msU(Math.max(...meds)), t("changes", d.segments.filter(s => s.change).length)));
+  const own = pts.map(p => p[1]).filter(v => v != null);
+  cv.setAttribute("aria-label", own.length ? t("chartLbl", d.target.name, msU(Math.min(...own)), msU(Math.max(...own)), t("changes", d.segments.filter(s => s.change).length))
+    : `${d.target.name}: ${t("noReply")}`);
 }
 function nearest(x) {
   const pts = S.det.points, gm = S.geo;
@@ -1828,26 +2047,27 @@ function selectPoint(i) {
 // ---------- traceroute ----------
 const more_ptr = ip => (S.traces || []).map(x => x.tr?.ptr_names?.[ip]).find(Boolean);     // another site's trace
 const hopIp = h => h.ptr ? `${h.ptr} (${h.ip})` : h.ip;
-function ipCell(h, after = "") {
+function ipCell(h, after = "", tr = S.trace) {
   if (!h) return '<span class="dim">—</span>';
   if (!h.ip) return `<span class="ipc dim" title="${t("silentTip")}">???</span>`;
-  const name = h.asn ? (S.trace?.asn_names || {})[h.asn] : null;
+  const name = h.asn ? (tr?.asn_names || {})[h.asn] : null;
   const as = h.asn ? `<span class="asn" title="${esc(name || h.asn)}">${esc(h.asn)}${name ? " · " + esc(asName(name)) : ""}</span>` : "";
-  const host = S.trace?.ptr_names?.[h.ip] || more_ptr(h.ip);     // under the address, never instead: a name can claim anything
+  const host = tr?.ptr_names?.[h.ip] || more_ptr(h.ip);     // under the address, never instead: a name can claim anything
   return `<span class="ipc">${esc(h.ip)}</span>${after}${host ? `<span class="asn" title="${esc(host)}">${esc(host)}</span>` : ""}${as}`;
 }
 function lossCell(h, origin) {
   if (!h || !h.ip) return '<span class="dim">—</span>';
   if (h.loss <= 0) return `<span class="dim">0${NB}%</span>`;
   const real = origin != null && h.ttl >= origin;
-  const tag = real ? (h.ttl === origin ? `<span class="tag tag-real" title="${t("realTip")}">${icon("down")}<span class="tl">${t("realStarts")}</span></span>` : "") : `<span class="tag" title="${t("rlTip")}">rate-limit</span>`;
+  const tag = real ? (h.ttl === origin ? `<span class="tag tag-real" title="${t("realTip")}">${icon("down")}<span class="tl">${t("realStarts")}</span></span>` : "") : `<span class="tag" title="${t("rlTip")}">${t("rateLimit")}</span>`;
   return `<span class="${real ? "dl" : ""}">${pct(h.loss)}</span>${tag}`;
 }
 function renderTrace() {
   const el = $("#trace");
   if (!el) return;
   const tr = S.trace, more = tr && !tr.error ? S.traces || [] : [];
-  const head = `<div class="ph"><h2>Traceroute · mtr</h2><span class="grow"></span>
+  const xb = $("#xbtn"); if (xb) xb.disabled = !tr?.cur;
+  const head = `<div class="ph"><h2>${t("traceroute")}</h2><span class="grow"></span>
     <span class="seg" role="group" aria-label="${t("compareAria")}"><button data-vs="route" aria-pressed="${S.vs === "route"}">${t("vsRoute")}</button><button data-vs="round" aria-pressed="${S.vs === "round"}">${t("vsRound")}</button></span></div>`;
   if (!tr) { el.innerHTML = head + `<div class="empty">${t("loading")}</div>`; return; }
   if (tr.error) { el.innerHTML = head + empty(t("traceErr"), `<button class="btn" data-act="retrace">${t("tryAgain")}</button>`); return; }
@@ -1877,14 +2097,14 @@ function traceBlock(tr, main) {
   const parts = [nc && t("hopsChanged", nc), na && t("nNew", na), nr && t("nGone", nr), nu && t("nSilent", nu), asMoved && t("asChanged")].filter(Boolean);
   const sum = !prev ? t("noPrev") : (parts.length ? parts.join(" · ") : t("sameHops")) + (dDest != null ? ` · ${t("dest")} ${dDest >= 0 ? "+" : "−"}${ms(Math.abs(dDest))}${NB}ms` : "");
   const maxAvg = Math.max(1, ...cur.hops.map(h => h.avg || 0));
-  const named = [...cur.hops, ...(prev?.hops || [])].some(h => h.ip && (tr.ptr_names || {})[h.ip]);     // taller rows
-  const lines = routeLines(rows, cur, prev, named ? 60 : 46);
+  const named = [...cur.hops, ...(prev?.hops || [])].some(h => h.ip && (tr.ptr_names || {})[h.ip]);     // a taller row, from the CSS
+  const lines = routeLines(rows, cur, prev);
   const differs = prev && rows.some(r => r.state && r.state !== "same" && r.state !== "unknown");   // else "before" repeats "now"
   const body = rows.map(r => {
     const c = r.cur, p = r.prev, dv = c?.avg != null && p?.avg != null ? c.avg - p.avg : null;
     return `<tr class="r-${r.state || "none"}" title="${r.state ? esc(t(r.state === "same" ? "sameHop" : r.state)) : ""}"><td class="num mono">${r.ttl}</td><td class="rm">${lines[rows.indexOf(r)]}</td>
-      ${differs ? `<td class="hide-s">${ipCell(p)}</td>` : ""}
-      <td>${ipCell(c)}</td><td class="num">${lossCell(c, cur.origin)}</td>
+      ${differs ? `<td class="hide-s">${ipCell(p, "", tr)}</td>` : ""}
+      <td>${ipCell(c, "", tr)}</td><td class="num">${lossCell(c, cur.origin)}</td>
       <td class="num mono" ${c?.sd != null ? `title="${t("cSd")} ${msU(c.sd)}"` : ""}>${c?.avg != null ? `<span class="barw"><span class="bar" style="width:${Math.max(2, c.avg / maxAvg * 100)}%"></span></span>${msU(c.avg)}` : '<span class="dim">—</span>'}</td>
       ${prev ? `<td class="num mono hide-s${dv != null && Math.abs(dv) >= 10 ? " dl" : ""}">${dv == null ? "—" : `${dv >= 0 ? "+" : "−"}${ms(Math.abs(dv))}`}</td>` : ""}</tr>`;
   }).join("");
@@ -1893,14 +2113,15 @@ function traceBlock(tr, main) {
       <div><span class="cap">${t("before")}</span>${prev ? `${rb(prev.label, prev.route)}<span class="mono">${at(prev.ts)}</span>` : '<span class="dim">—</span>'}</div>
       <div class="tsum">${sum}</div></div>
     ${stuck ? `<p class="note bad">${icon("down")} ${stuck}</p>` : ""}${tr.fallback ? `<p class="note">${t("fallback")}</p>` : ""}
-    <div class="tw"><table class="hops${named ? " named" : ""}"><thead><tr><th class="num"><button>#</button></th><th class="rm" aria-hidden="true"></th>${differs ? `<th class="hide-s"><button>${t("before")}</button></th>` : ""}<th><button>${t("now")}</button></th>
-      <th class="num"><button>${t("cLoss")}</button></th><th class="num"><button>${t("cAvg")}</button></th>
-      ${prev ? `<th class="num hide-s"><button>${t("cDelta")}</button></th>` : ""}</tr></thead><tbody>${body}</tbody></table></div>`;
+    <div class="tw"><table class="hops${named ? " named" : ""}"><thead><tr><th class="num">#</th><th class="rm" aria-hidden="true"></th>${differs ? `<th class="hide-s">${t("before")}</th>` : ""}<th>${t("now")}</th>
+      <th class="num">${t("cLoss")}</th><th class="num">${t("cAvg")}</th>
+      ${prev ? `<th class="num hide-s">${t("cDelta")}</th>` : ""}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 // One cell per hop: the current route's line and, when it differs, the previous route's line beside it. Where
 // both pass through the same router they run as one; where they part they run side by side; a station marks
 // each hop (hollow when silent, red where real loss starts). Rows are a fixed height, so the cells join up.
-function routeLines(rows, cur, prev, H = 46) {
+// Plain CSS pixels across, the row's own height down (50 % is the middle), so a station stays round at any row height.
+function routeLines(rows, cur, prev) {
   const W = 46, MID = 23, A = 15, B = 31;
   const cc = `var(${routeVar(cur.route)})`, pc = prev ? `var(${routeVar(prev.route)})` : cc;
   const merged = r => !prev || r.state === "same" || r.state === "unknown";
@@ -1909,18 +2130,18 @@ function routeLines(rows, cur, prev, H = 46) {
     const x = xs[i][k];
     if (x == null) return "";
     const up = i > 0 && xs[i - 1][k] != null ? (xs[i - 1][k] + x) / 2 : null, down = i < rows.length - 1 && xs[i + 1][k] != null ? (xs[i + 1][k] + x) / 2 : null;
-    return (up != null ? `<path d="M${up} 0L${x} ${H / 2}"/>` : "") + (down != null ? `<path d="M${x} ${H / 2}L${down} ${H}"/>` : "");
+    return (up != null ? `<line x1="${up}" y1="0" x2="${x}" y2="50%"/>` : "") + (down != null ? `<line x1="${x}" y1="50%" x2="${down}" y2="100%"/>` : "");
   };
   return rows.map((r, i) => {
     const st = (x, h, col) => {
       if (x == null || !h) return "";
       const last = i === rows.length - 1 || (h === r.cur && !rows.slice(i + 1).some(q => q.cur));
-      if (!h.ip) return `<circle cx="${x}" cy="${H / 2}" r="2.5" fill="var(--bg)" stroke="var(--ink-3)" stroke-width="1.2"/>`;
+      if (!h.ip) return `<circle cx="${x}" cy="50%" r="2.5" fill="var(--bg)" stroke="var(--ink-3)" stroke-width="1.2"/>`;
       const origin = h === r.cur && cur.origin === h.ttl;
-      return `<circle cx="${x}" cy="${H / 2}" r="${last ? 5.5 : 4}" fill="${origin ? "var(--down)" : "var(--bg)"}" stroke="${origin ? "var(--down)" : col}" stroke-width="2"/>`;
+      return `<circle cx="${x}" cy="50%" r="${last ? 5.5 : 4}" fill="${origin ? "var(--down)" : "var(--bg)"}" stroke="${origin ? "var(--down)" : col}" stroke-width="2"/>`;
     };
     const sameStation = xs[i].now != null && xs[i].now === xs[i].was;
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    return `<svg aria-hidden="true">
       <g fill="none" stroke-width="3" stroke-linecap="round"><g stroke="${pc}">${seg("was", i)}</g><g stroke="${cc}">${seg("now", i)}</g></g>
       ${sameStation ? "" : st(xs[i].was, r.prev, pc)}${st(xs[i].now, r.cur, cc)}</svg>`;
   });
@@ -1958,9 +2179,422 @@ function renderRaw() {
   const rows = [...d.points].reverse().map(p => { const s = p[4], seg = segAt(p[0]);
     return `<tr><td class="mono">${at(p[0])}</td><td class="num mono">${msU(p[1])}</td><td class="num mono">${s.length ? msU(s[0]) : "—"}</td><td class="num mono">${s.length ? msU(s[s.length - 1]) : "—"}</td>
       <td class="num mono">${pct(p[2])}</td><td class="num mono">${msU(p[3])}</td><td>${seg ? esc(seg.label) : "—"}</td></tr>`; }).join("");
-  $("#raw").innerHTML = `<div class="tw"><table><thead><tr><th><button>${t("cTime")}</button></th><th class="num"><button>${t("cMedian")}</button></th><th class="num"><button>${t("cMin")}</button></th>
-    <th class="num"><button>${t("cMax")}</button></th><th class="num"><button>${t("cLoss")}</button></th><th class="num"><button>${t("cJitter")}</button></th><th><button>${t("route")}</button></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  $("#raw").innerHTML = `<div class="tw"><table><thead><tr><th>${t("cTime")}</th><th class="num">${t("cMedian")}</th><th class="num">${t("cMin")}</th>
+    <th class="num">${t("cMax")}</th><th class="num">${t("cLoss")}</th><th class="num">${t("cJitter")}</th><th>${t("route")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
+
+// ---------- ISP evidence: a card, a print report, Markdown, CSV and JSON, all made from one model ----------
+// evidenceModel copies only the fields it names. With "remove private" on, a private address, a reverse name, or a
+// site's public address and place never reach the model, so no output can show one. Switched off, they are copied.
+const XS = { snap: null, priv: true, ticket: "", M: null };
+const XD = $("#xdlg");
+XD.classList.add("xdlg");
+const RP = document.createElement("div");          // the printable report: hidden on screen, the only thing printed
+RP.id = "report"; RP.setAttribute("aria-hidden", "true"); document.body.append(RP);
+const PRINT_P = { ink: "#171717", ink2: "#3d3b36", ink3: "#5a5752", grid: "#e0dcd2", axis: "#8a867d", accent: "#1f5f7d",
+  smoke: "23, 23, 23", bars: { warn: "#8a5c00", crit: "#a84a08", down: "#8b1a10" }, routes: ["#2c6b8a", "#6d4bb0", "#1d7a5f", "#6f6b63"] };
+const STATUS_TXT = { ok: "--ok", warn: "--warn-ink", crit: "--down", down: "--down", stale: "--ink-3" };   // text colours at 4.5:1 or more
+const PRIV_NAME = /^[^.]+$|\.(local|lan|internal|home\.arpa)$/i;   // one label, or a zone that is not on the internet
+const IP4_IN = /(?<!\d)(\d{1,3})[._-](\d{1,3})[._-](\d{1,3})[._-](\d{1,3})(?!\d)/g;   // dotted, dashed, underscored, zero-padded
+
+// private: RFC 1918, shared CGNAT space, loopback and link-local; the IPv6 equivalents; and the same inside ::ffff:
+function privIp(ip) {
+  let v = String(ip).toLowerCase();
+  const dotted = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/), hexed = v.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (dotted) v = dotted[1];
+  else if (hexed) { const h = parseInt(hexed[1], 16), l = parseInt(hexed[2], 16); v = [h >> 8, h & 255, l >> 8, l & 255].join("."); }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(v)) {
+    const [a, b] = v.split(".").map(Number);
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+  }
+  if (!v.includes(":")) return false;
+  if (v === "::1" || v === "0:0:0:0:0:0:0:1") return true;
+  const first = parseInt(v.split(":")[0] || "0", 16);
+  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+}
+// a name that carries one of the site addresses, or a private one, as ISPs write it: dotted, dashed, underscored,
+// zero-padded, and reversed the way a reverse name writes it (4.3.2.1 for 1.2.3.4)
+function xLeaks(s, siteIps) {
+  const low = s.toLowerCase();
+  if (siteIps.some(ip => ip.includes(":") && low.includes(ip.toLowerCase()))) return true;
+  const sites = new Set(siteIps.filter(ip => !ip.includes(":")).map(ip => ip.split(".").map(Number).join(".")));
+  return [...s.matchAll(IP4_IN)].some(m => {
+    const o = m.slice(1).map(Number);
+    if (o.some(n => n > 255)) return false;
+    const fwd = o.join("."), rev = [...o].reverse().join(".");
+    return sites.has(fwd) || sites.has(rev) || privIp(fwd) || privIp(rev);
+  });
+}
+const xNameBad = (name, siteIps) => PRIV_NAME.test(name.replace(/\.$/, "")) || xLeaks(name, siteIps);
+function hostOk(host, siteIps) {
+  if (!host) return false;
+  if (host.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return !privIp(host) && !siteIps.includes(host);
+  return !xNameBad(host, siteIps);
+}
+const alias = (map, key, k) => { if (!map.has(k)) map.set(k, t(key, map.size + 1)); return map.get(k); };
+
+// the one model every output is made from: numbers, routes, and labels that have passed the switch
+function evidenceModel(snap, priv) {
+  const { det: d, trace: tr, traces, tgt, sources } = snap;
+  const siteIps = priv ? sources.map(s => s.ip).filter(Boolean) : [];
+  const siteMap = new Map(), groupMap = new Map();
+  const site = n => priv ? alias(siteMap, "xSiteN", n) : n;
+  sources.forEach(s => site(s.name));                             // numbered in the order the page lists them
+  const ptrMaps = [tr.ptr_names, ...traces.map(x => x.tr?.ptr_names)];
+  const hop = (h, trc) => {
+    if (!h) return null;
+    const kind = !h.ip ? "silent" : !priv ? "shown" : privIp(h.ip) ? "private" : siteIps.includes(h.ip) ? "hidden" : "public";
+    const shown = kind === "shown" || kind === "public";
+    let name = shown ? h.ptr || ptrMaps.map(m => m?.[h.ip]).find(Boolean) || null : null;   // a name goes with its address
+    if (name && priv && xNameBad(name, siteIps)) name = null;
+    const as = h.asn ? trc.asn_names?.[h.asn] : null;
+    return { ttl: h.ttl, kind, ip: shown ? h.ip : null, name, asn: h.asn || null, as: as ? asName(as) : null, loss: h.loss ?? null, avg: h.avg ?? null };
+  };
+  const T = d.target, hostPub = hostOk(T.host, siteIps);
+  const seen = tgt?.by_source || null;
+  const sitesOut = sources.map(s => ({
+    name: site(s.name),
+    status: seen ? seen[s.name] ?? null : s.name === d.source ? tgt?.status ?? null : null,
+    network: s.network || null, asn: s.asn || null, cc: s.cc || null,
+    ip: priv ? null : s.ip || null, place: priv ? null : s.place || null,
+  }));
+  const pts = d.points.map(p => { const s = p[4] || []; return [p[0], p[1], p[2], p[3], s.length ? s[0] : null, s.length ? s[s.length - 1] : null]; });
+  const nums = xs => xs.filter(v => v != null);
+  const medOf = xs => { const a = nums(xs).sort((p, q) => p - q); return a.length ? a[a.length >> 1] : null; };
+  const avgOf = xs => { const a = nums(xs); return a.length ? a.reduce((p, q) => p + q, 0) / a.length : null; };
+  let since = null;
+  for (let i = pts.length - 1; i >= 0 && pts[i][2] > 0; i--) since = pts[i][0];   // loss that runs up to the latest point
+  const run = since == null ? null : pts.filter(p => p[0] >= since);
+  const nowH = tr.cur.hops.map(h => hop(h, tr)), beforeH = tr.prev ? tr.prev.hops.map(h => hop(h, tr)) : null;
+  const origin = run ? (tr.cur.origin ?? null) : null;     // where the loss starts: said only while the loss is still going on
+  const last = tr.cur.hops.reduce((a, h) => !a || h.ttl > a.ttl ? h : a, null);
+  const reached = !!last?.ip && last.ip === d.target.host;  // the last hop of this route is the target itself
+  return {
+    v: 1, privacy: priv, made: Math.floor(Date.now() / 1000), tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    target: {
+      name: !priv || (hostPub && !xLeaks(T.name, siteIps)) ? T.name : t("xTarget"),
+      group: priv ? alias(groupMap, "xGroupN", T.group) : T.group, probe: T.probe,
+      host: !priv || hostPub ? T.host : null,
+      status: tgt?.status ?? null, usual_ms: T.baseline ?? null, lossWarn: d.loss_warn, lossCrit: d.loss_crit,
+      period_median_ms: medOf(pts.map(p => p[1])), period_loss_pct: avgOf(pts.map(p => p[2])),
+      loss_since: run ? { since, median_ms: medOf(run.map(p => p[1])), loss_pct: avgOf(run.map(p => p[2])), no_reply: run.every(p => p[1] == null) } : null,
+      lossAt: origin != null ? nowH.find(h => h.ttl === origin) || null : null,
+      hop1Loss: nowH.find(h => h.ttl === 1)?.loss ?? null, reached,
+      hops: { now: nowH, before: beforeH, route: tr.cur.label, routeBefore: tr.prev?.label ?? null, at: tr.cur.ts },
+    },
+    period: { from: d.from, to: d.to, bucket: d.bucket, pings: d.pings },
+    points: pts,
+    segments: d.segments.map(s => ({ from: s.from, end: s.end, label: s.label, route: s.route, change: !!s.change })),
+    sites: sitesOut,
+  };
+}
+
+const addrOf = h => h.kind === "private" ? t("xPrivate") : h.kind === "hidden" ? t("xHidden") : h.kind === "silent" ? t("noReply") : h.ip;
+const sitesReporting = M => ({ n: M.sites.filter(s => s.status).length, ok: M.sites.filter(s => s.status === "ok").length, total: M.sites.length });
+const periodText = M => `${t("cellAt", at(M.period.from), at(M.period.to))} (${dur(M.period.to - M.period.from)})`;
+// four figures, as the card, the report and the Markdown all state them: [label, value, detail]. While loss is still going
+// on, the first two are for the stretch since it began, and the period's own figures sit under the loss
+function figures(M) {
+  const T = M.target, c = sitesReporting(M), O = T.loss_since, span = dur(M.period.to - M.period.from);
+  const usual = T.usual_ms != null ? t("base", msU(T.usual_ms)) : t("noBase");
+  const seen = [t("seenFrom"), `${c.ok}/${c.total}`, t("xOk")];
+  if (!O) return [
+    [t("cMedian"), msU(T.period_median_ms), usual],
+    [t("cLoss"), pct(T.period_loss_pct), t("xAvgLoss")],
+    [t("xSince"), "—", t("xNoLoss")], seen];
+  return [
+    [t("xMedianSince", at(O.since)), O.no_reply ? t("noReply") : msU(O.median_ms), usual],
+    [t("xLossSince", at(O.since)), pct(O.loss_pct), t("xOverPeriod", pct(T.period_loss_pct), span)],
+    [t("xSince"), at(O.since), t("forDur", dur(M.period.to - O.since))], seen];
+}
+// what the period shows, in plain sentences: the card and the report and the Markdown all say these. Each is said only
+// when it was measured; the route is said to reach the target only when its last hop is the target
+function findings(M) {
+  const T = M.target, out = [], h = T.lossAt, now = T.hops.now, c = sitesReporting(M), O = T.loss_since;
+  if (T.period_loss_pct == null) out.push(t("xNoData"));
+  else if (O) {
+    if (h) {
+      out.push(t("xLossAt", h.ttl, [addrOf(h), h.as, h.name].filter(Boolean).map(s => ` · ${s}`).join("")));
+      if (T.hop1Loss != null) out.push(t("xHop1", pct(T.hop1Loss)));
+    } else out.push(t("xNoOrigin"));
+    const last = now.findLastIndex(x => x.kind !== "silent");      // the route goes quiet: say where it was last heard
+    if (!h && last >= 0 && last < now.length - 1)
+      out.push(t("xLastHop", now[last].ttl, [addrOf(now[last]), now[last].as, now[last].name].filter(Boolean).map(s => ` · ${s}`).join("")));
+  } else out.push(T.period_loss_pct > 0 ? t("xPastLoss") : t("xClean"));
+  if (T.reached) out.push(t("xReached"));
+  if (O && now.some((x, i) => x.loss > 0 && i < now.length - 1 && now.slice(i + 1).every(y => !y.loss)))   // a middle hop alone
+    out.push(t("xRateLimit"));
+  out.push(t("xLimits"), t("xMeasured", c.n, c.total, dur(M.period.to - M.period.from)));
+  return out;
+}
+const hopCells = h => h ? [addrOf(h), h.name ?? "", h.as ?? "", pct(h.loss), msU(h.avg)] : ["", "", "", "", ""];
+// one row per hop: the route now, then the route before it at the same hop number
+function hopRows(M) {
+  const now = M.target.hops.now, before = M.target.hops.before || [];
+  return [...new Set([...now, ...before].map(h => h.ttl))].sort((a, b) => a - b).map(ttl => {
+    const a = now.find(h => h.ttl === ttl), b = before.find(h => h.ttl === ttl);
+    return { ttl, cells: [...hopCells(a), ...(b ? [addrOf(b), msU(b.avg)] : ["", ""])] };
+  });
+}
+const HOP_HEAD = () => [t("xHop"), t("tAddress"), t("tName"), "AS", t("cLoss"), t("cAvg"), `${t("before")} ${t("tAddress").toLowerCase()}`, `${t("before")} ${t("cAvg").toLowerCase()}`];
+function sitesTable(M) {
+  const head = [t("sSite"), t("status"), ...(M.privacy ? [] : [t("sIp")]), t("sNet"), t("sCountry"), ...(M.privacy ? [] : [t("sPlace")])];
+  const rows = M.sites.map(s => [s.name, s.status ? t(s.status) : "—", ...(M.privacy ? [] : [s.ip ?? "—"]), s.network ?? "—", s.cc ?? "—", ...(M.privacy ? [] : [s.place ?? "—"])]);
+  return { head, rows };
+}
+
+// ---------- the card: 1200 x 675 CSS px, drawn at 2x, in the page's own colours and fonts ----------
+function screenPalette() {
+  return { ink: cssv("--ink"), ink2: cssv("--ink-2"), ink3: cssv("--ink-3"), grid: cssv("--grid"), axis: cssv("--axis"),
+    accent: cssv("--accent"), smoke: cssv("--smoke"), line: cssv("--line"),
+    bars: { warn: cssv("--cell-warn"), crit: cssv("--cell-crit"), down: cssv("--cell-down") }, routes: [0, 1, 2, 3].map(i => cssv(routeVar(i))) };
+}
+// the geometry of the latency chart, loss and route strip, in CSS px: both the canvas and the print SVG draw it
+function chartGeom(M, W, H) {
+  const x0 = 58, x1 = W - 4, yTop = 8, ph = H - 98, yBot = yTop + ph;
+  const lossT = yBot + 8, lossH = 24, routeT = lossT + lossH + 6, routeH = 18, axisY = routeT + routeH + 14;
+  const { from, to, bucket } = M.period, span = Math.max(1, to - from), pw = x1 - x0, pts = M.points;
+  const X = ts => x0 + (ts - from) / span * pw, bw = Math.max(1, bucket / span * pw);
+  const wAt = ts => Math.max(1, Math.min(bw, x1 - X(ts)));                 // the last bucket ends with the period, not past it
+  const top = Math.max(1, ...pts.flatMap(p => [p[1], p[5]]).filter(v => v != null)) * 1.1;
+  const ticks = niceTicks(top), ymax = ticks[ticks.length - 1];
+  const Y = v => yBot - Math.min(v, ymax) / ymax * ph;
+  const runs = []; let run = null, last = null;
+  for (const p of pts) {
+    if (p[1] == null) { run = null; last = null; continue; }
+    if (last != null && p[0] - last > bucket * 1.5) run = null;
+    if (!run) runs.push(run = []);
+    run.push([X(p[0]) + wAt(p[0]) / 2, Y(p[1])]); last = p[0];
+  }
+  const smoke = pts.filter(p => p[4] != null).map(p => ({ x: X(p[0]), w: wAt(p[0]), y: Y(p[5]), h: Math.max(1, Y(p[4]) - Y(p[5])) }));
+  const bars = pts.filter(p => p[2] > 0).map(p => {
+    const h = Math.max(2, Math.min(p[2], 100) / 100 * lossH);
+    return { x: X(p[0]), w: wAt(p[0]), y: lossT + lossH - h, tone: p[2] >= 100 ? "down" : p[2] >= (M.target.lossCrit ?? Infinity) ? "crit" : "warn" };
+  });
+  const bands = M.segments.map(s => { const a = Math.max(X(s.from), x0), b = Math.min(X(s.end), x1); return { x: a, w: b - a - (b < x1 ? 2 : 0), label: s.label, route: s.route }; }).filter(s => s.w > 0);
+  const steps = [300, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
+  const step = steps.find(s => span / s <= pw / 84) || 604800, off = new Date().getTimezoneOffset() * 60, xTicks = [];
+  for (let tt = Math.ceil((from - off) / step) * step + off; tt <= to; tt += step) {
+    const dt = new Date(tt * 1000);
+    xTicks.push({ x: Math.round(X(tt)) + .5, label: step >= 86400 || (dt.getHours() === 0 && dt.getMinutes() === 0) ? fD.format(dt) : fT.format(dt) });
+  }
+  return { W, H, x0, x1, yBot, lossT, lossH, routeT, routeH, axisY, smoke, runs, bars, bands, xTicks,
+    yTicks: ticks.map(v => ({ y: Math.round(Y(v)) + .5, label: fmtTick(v) })) };
+}
+function drawCard(cv, M) {
+  const W = 1200, H = 675, dpr = 2, T = M.target, C = screenPalette();
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = cssv("--bg"); g.fillRect(0, 0, W, H);
+  const X0 = 56, XR = W - 56, CW = W - 112;
+  const F = (w, s) => `${w} ${s}px Archivo, system-ui, sans-serif`, MONO = s => `${s}px 'Plex Mono', ui-monospace, monospace`;
+  const put = (s, x, y, font, col, max, align = "left") => {
+    g.font = font; g.fillStyle = col; g.textAlign = align; g.textBaseline = "alphabetic"; g.fillText(clip(g, String(s), max), x, y);
+  };
+  const wrap = (s, max) => {                              // whole words, as many lines as the text needs
+    const out = []; let cur = "";
+    for (const w of String(s).split(" ")) { const next = cur ? `${cur} ${w}` : w; if (g.measureText(next).width <= max || !cur) cur = next; else { out.push(cur); cur = w; } }
+    if (cur) out.push(cur);
+    return out;
+  };
+  // header: the target, its group and address; the status and the period
+  const status = T.status || "stale";
+  put(T.name, X0, 78, F(500, 40), C.ink, CW - 380);
+  put([T.group, T.probe.toUpperCase(), T.host].filter(Boolean).join(" · "), X0, 112, MONO(15), C.ink2, CW - 380);
+  put(t(status), XR, 78, F(600, 24), cssv(STATUS_TXT[status] || "--ink-3"), 300, "right");
+  put(t("cellAt", at(M.period.from), at(M.period.to)), XR, 112, F(400, 16), C.ink2, 420, "right");
+  g.fillStyle = C.line; g.fillRect(X0, 132, CW, 1);
+  // four figures
+  figures(M).forEach(([label, value, sub], i) => {
+    const x = X0 + i * CW / 4;
+    put(label, x, 164, F(400, 15), C.ink2, 240);
+    put(value, x, 208, F(500, 36), C.ink, 250);
+    put(sub, x, 236, F(400, 15), C.ink3, 250);
+  });
+  // the lower block is measured first, so the chart takes the height left above it and nothing overlaps
+  const RANK = { down: 0, crit: 1, warn: 2, stale: 3, ok: 4 };
+  const SW = 300, SX = XR - SW, LW = SX - X0 - 36, limitsTxt = t("xLimits");
+  const place = (items, width) => {                        // wrapped lines, each with its offset from the block's top
+    const rows = []; let off = 0;
+    for (const it of items) {
+      g.font = it.font;
+      for (const ln of wrap(it.s, width)) { rows.push({ ...it, s: ln, dy: off }); off += it.lh; }
+      off += it.gap || 0;
+    }
+    return { rows, h: off };
+  };
+  const sitesSorted = [...M.sites].sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5));   // worst first
+  const shown = sitesSorted.slice(0, 4), more = sitesSorted.length - shown.length;
+  const left = place(findings(M).filter(s => s !== limitsTxt).map((s, i) => ({ s, font: i ? F(400, 16) : F(500, 18), col: i ? C.ink2 : C.ink, lh: 24, gap: 4 })), LW);
+  const sitesH = 24 + shown.length * 22 + (more > 0 ? 22 : 0);
+  const lim = place([{ s: limitsTxt, font: F(400, 14), col: C.ink3, lh: 18 }], CW);
+  const limTop = 646 - lim.h, blockTop = limTop - 14 - Math.max(left.h, sitesH);
+  const chartH = Math.max(180, Math.min(262, blockTop - 246));
+  // the chart: the latency, the loss and the route strips
+  g.save(); g.translate(X0, 252);
+  const G = chartGeom(M, CW, chartH), line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
+  g.lineWidth = 1; g.font = MONO(12); g.textBaseline = "middle";
+  for (const k of G.yTicks) { g.strokeStyle = C.grid; line(G.x0, k.y, G.x1, k.y); g.fillStyle = C.ink3; g.textAlign = "right"; g.fillText(k.label, G.x0 - 8, k.y); }
+  for (const r of G.smoke) { g.fillStyle = `rgba(${C.smoke}, .12)`; g.fillRect(r.x, r.y, r.w, r.h); }
+  g.lineWidth = 2; g.lineJoin = "round"; g.strokeStyle = C.accent;
+  for (const run of G.runs) { g.beginPath(); run.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); }
+  for (const b of G.bars) { g.fillStyle = C.bars[b.tone]; g.fillRect(b.x, b.y, b.w, G.lossH - (b.y - G.lossT)); }
+  for (const s of G.bands) {
+    g.globalAlpha = .26; g.fillStyle = C.routes[Math.min(s.route, 3)]; g.fillRect(s.x, G.routeT, s.w, G.routeH); g.globalAlpha = 1;
+    g.fillRect(s.x, G.routeT, s.w, 2);
+    if (s.w >= 16) { g.fillStyle = C.ink; g.font = `600 11px 'Plex Mono', monospace`; g.textAlign = "center"; g.fillText(s.label, s.x + s.w / 2, G.routeT + G.routeH / 2 + 1); g.font = MONO(12); }
+  }
+  g.strokeStyle = C.axis; line(G.x0, G.yBot + .5, G.x1, G.yBot + .5);
+  g.fillStyle = C.ink3; g.font = MONO(11); g.textAlign = "right";
+  g.fillText(t("lossAxis"), G.x0 - 8, G.lossT + G.lossH / 2); g.fillText(t("routeAxis"), G.x0 - 8, G.routeT + G.routeH / 2);
+  g.textAlign = "center";
+  for (const k of G.xTicks) { g.strokeStyle = C.axis; line(k.x, G.routeT + G.routeH + 2, k.x, G.routeT + G.routeH + 6); g.fillText(k.label, k.x, G.axisY); }
+  g.restore();
+  // the lower block: what the period shows on the left, the sites on the right, the limits under both, the footer last
+  left.rows.forEach(r => put(r.s, X0, blockTop + r.dy + 16, r.font, r.col, LW));
+  put(t("xOthers"), SX, blockTop + 16, F(500, 15), C.ink2, SW);
+  shown.forEach((s, i) => {
+    const yy = blockTop + 24 + i * 22 + 16;
+    put(s.name, SX, yy, F(500, 16), C.ink, SW - 120);
+    put(s.status ? t(s.status) : "—", XR, yy, F(600, 16), cssv(STATUS_TXT[s.status] || "--ink-3"), 110, "right");
+  });
+  if (more > 0) put(t("xMore", more), SX, blockTop + 24 + shown.length * 22 + 16, F(400, 14), C.ink3, SW);
+  lim.rows.forEach(r => put(r.s, X0, limTop + r.dy + 14, r.font, r.col, CW));
+  put(t("xMade", M.tz, at(M.made, fDT)), XR, 664, F(400, 14), C.ink3, 440, "right");
+}
+
+// ---------- the printable report: its own page, black on white, opened by window.print() ----------
+function svgChart(G, P) {
+  let s = `<svg viewBox="0 0 ${G.W} ${G.H}" role="img" aria-label="${esc(t("chartTitle"))}" font-family="Plex Mono, ui-monospace, monospace" font-size="11">`;
+  for (const k of G.yTicks) s += `<line x1="${G.x0}" x2="${G.x1}" y1="${k.y}" y2="${k.y}" stroke="${P.grid}"/><text x="${G.x0 - 8}" y="${k.y}" text-anchor="end" dominant-baseline="middle" fill="${P.ink3}">${esc(k.label)}</text>`;
+  for (const r of G.smoke) s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="rgba(${P.smoke}, .12)"/>`;
+  for (const run of G.runs) s += `<polyline points="${run.map(p => p.join(",")).join(" ")}" fill="none" stroke="${P.accent}" stroke-width="2" stroke-linejoin="round"/>`;
+  for (const b of G.bars) s += `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${G.lossH - (b.y - G.lossT)}" fill="${P.bars[b.tone]}"/>`;
+  for (const r of G.bands) {
+    const col = P.routes[Math.min(r.route, 3)];
+    s += `<rect x="${r.x}" y="${G.routeT}" width="${r.w}" height="${G.routeH}" fill="${col}" fill-opacity=".26"/><rect x="${r.x}" y="${G.routeT}" width="${r.w}" height="2" fill="${col}"/>`;
+    if (r.w >= 16) s += `<text x="${r.x + r.w / 2}" y="${G.routeT + G.routeH / 2}" text-anchor="middle" dominant-baseline="middle" font-weight="600" fill="${P.ink}">${esc(r.label)}</text>`;
+  }
+  s += `<text x="${G.x0 - 8}" y="${G.lossT + G.lossH / 2}" text-anchor="end" dominant-baseline="middle" fill="${P.ink3}">${esc(t("lossAxis"))}</text>` + `<text x="${G.x0 - 8}" y="${G.routeT + G.routeH / 2}" text-anchor="end" dominant-baseline="middle" fill="${P.ink3}">${esc(t("routeAxis"))}</text>`;
+  s += `<line x1="${G.x0}" x2="${G.x1}" y1="${G.yBot + .5}" y2="${G.yBot + .5}" stroke="${P.axis}"/>`;
+  for (const k of G.xTicks) s += `<text x="${k.x}" y="${G.axisY}" text-anchor="middle" dominant-baseline="middle" fill="${P.ink3}">${esc(k.label)}</text>`;
+  return s + "</svg>";
+}
+function reportHtml(M, ticket) {
+  const T = M.target, P = PRINT_P, G = chartGeom(M, 680, 240), e = esc;
+  const tbl = (head, rows, numCols = []) => `<table><thead><tr>${head.map((h, i) => `<th${numCols.includes(i) ? ' class="n"' : ""}>${e(h)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${numCols.includes(i) ? ' class="n"' : ""}>${e(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const sites = sitesTable(M);
+  return `<h1>${e(t("xReportTitle", T.name))}</h1>
+    <p>${e([T.group, T.probe.toUpperCase(), T.host].filter(Boolean).join(" · "))}</p>
+    <p>${e(t("xPeriod"))}: ${e(periodText(M))}${ticket ? ` · <b>${e(t("xTicketNo"))}:</b> ${e(ticket)}` : ""}</p>
+    <div class="fig">${figures(M).map(([k, v, s]) => `<div><span>${e(k)}</span><b>${e(v)}</b><small>${e(s)}</small></div>`).join("")}</div>
+    <ul>${findings(M).map(s => `<li>${e(s)}</li>`).join("")}</ul>
+    <div class="chart">${svgChart(G, P)}</div>
+    <h2>${e(t("route"))}</h2>
+    ${tbl(HOP_HEAD(), hopRows(M).map(r => [r.ttl, ...r.cells]), [0, 4, 5, 7])}
+    <div class="tail">
+    <h2>${e(t("sitesNav"))}</h2>
+    ${tbl(sites.head, sites.rows)}
+    <p class="foot">${e(t("xMade", M.tz, at(M.made, fDT)))}${M.privacy ? ` · ${e(t("xPrivOn"))}` : ""}</p></div>`;
+}
+
+// ---------- text for a ticket, and the data as files ----------
+const mdCell = s => String(s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+const mdTable = (head, rows) => [`| ${head.map(mdCell).join(" | ")} |`, `|${head.map(() => " --- ").join("|")}|`,
+  ...rows.map(r => `| ${r.map(mdCell).join(" | ")} |`)].join("\n");
+function mdText(M, ticket) {
+  const sites = sitesTable(M), hops = hopRows(M);
+  return [`# ${t("xReportTitle", M.target.name)}`, "",
+    `- ${t("xPeriod")}: ${periodText(M)}`, ...(ticket ? [`- ${t("xTicketNo")}: ${ticket}`] : []),
+    `- ${t("xPrivState")}: ${M.privacy ? t("xYes") : t("xNo")}`, "",
+    `## ${t("xFigures")}`, "", ...figures(M).map(([k, v, s]) => `- ${k}: ${v} (${s})`), "",
+    `## ${t("route")}`, "", mdTable(HOP_HEAD(), hops.map(r => [r.ttl, ...r.cells])), "",
+    `## ${t("sitesNav")}`, "", mdTable(sites.head, sites.rows), "",
+    `## ${t("xWhat")}`, "", ...findings(M).map(s => `- ${s}`), "",
+    `_${t("xMade", M.tz, at(M.made, fDT))}_`, ""].join("\n");
+}
+function csvText(M) {
+  const cell = v => v == null ? "" : +(+v).toFixed(2);
+  const routeAt = ts => [...M.segments].reverse().find(s => s.from <= ts)?.label ?? "";
+  return ["time_utc,median_ms,min_ms,max_ms,loss_pct,jitter_ms,route",
+    ...M.points.map(p => [new Date(p[0] * 1000).toISOString(), cell(p[1]), cell(p[4]), cell(p[5]), cell(p[2]), cell(p[3]), `"${routeAt(p[0])}"`].join(","))].join("\n") + "\n";
+}
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "target";
+const xName = ext => `smoketrace-${slug(XS.M.target.name)}-${new Date().toISOString().slice(0, 16).replace("T", "-").replace(":", "")}.${ext}`;
+function xSave(blob, name) {
+  const url = URL.createObjectURL(blob), a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+async function xCopy() {
+  const ta = $("#xmd"), msg = $("#xcopied");
+  try { await navigator.clipboard.writeText(ta.value); msg.textContent = t("uCopied"); return; }
+  catch { /* plain http on a LAN: the clipboard API is not there, so the text is selected for Ctrl+C */ }
+  ta.focus(); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  msg.textContent = ok ? t("uCopied") : t("xMdHint");
+}
+
+// ---------- the dialog: its data is copied when it opens, so the 60 s refresh does not change what it shows ----------
+function xBtn() {
+  return `<button class="btn" type="button" data-x="open" id="xbtn" ${S.trace?.cur ? "" : `disabled title="${t("xNoTrace")}"`}>${t("xBtn")}</button>`;
+}
+function xRefresh() {
+  const M = XS.M = evidenceModel(XS.snap, XS.priv);
+  XD.querySelector("#xdlgT").textContent = t("xTitle", M.target.name);
+  drawCard($("#xcard"), M);
+  $("#xmd").value = mdText(M, XS.ticket);
+  $("#xnote").textContent = M.privacy ? t("xPrivOn") : t("xPrivOff");
+  $("#xnote").classList.toggle("bad", !M.privacy);
+}
+function openExport() {
+  const d = S.det, tr = S.trace;
+  if (!d || !tr?.cur) return;
+  XS.snap = structuredClone({ det: d, trace: tr, traces: S.traces || [], tgt: byId().get(S.id) || null, sources: S.b?.sources || [] });
+  XS.priv = true; XS.ticket = "";
+  XD.innerHTML = `<div class="tform xform">
+    <h2 id="xdlgT" tabindex="-1"></h2>
+    <label class="checks"><input type="checkbox" id="xpriv" checked><span>${t("xPriv")}</span></label>
+    <p class="note" id="xnote" role="note"></p>
+    <label class="fld"><span>${t("xTicket")}</span><input id="xticket" autocomplete="off" maxlength="60"></label>
+    <canvas id="xcard" class="xcard" role="img" aria-label="${t("xCard")}"></canvas>
+    <div class="factions xbtns">
+      <button class="btn primary" type="button" data-x="png">${t("xPng")}</button>
+      <button class="btn" type="button" data-x="print">${t("xPrint")}</button>
+      <button class="btn" type="button" data-x="csv">${t("xCsv")}</button>
+      <button class="btn" type="button" data-x="json">${t("xJson")}</button></div>
+    <h3 class="xh">${t("xMdTitle")}</h3>
+    <textarea id="xmd" readonly aria-label="${t("xMdTitle")}" spellcheck="false"></textarea>
+    <div class="factions xbtns">
+      <button class="btn" type="button" data-x="copy">${t("uCopy")}</button>
+      <button class="btn" type="button" data-x="md">${t("xDl")}</button>
+      <span class="grow"></span>
+      <button class="btn" type="button" data-x="close">${t("uClose")}</button></div>
+    <p class="hint" id="xcopied" role="status"></p></div>`;
+  if (!XD.open) XD.showModal();
+  xRefresh();
+  $("#xdlgT").focus();
+}
+XD.addEventListener("change", e => { if (e.target.id === "xpriv") { XS.priv = e.target.checked; xRefresh(); } });
+XD.addEventListener("input", e => { if (e.target.id === "xticket") { XS.ticket = e.target.value.trim(); $("#xmd").value = mdText(XS.M, XS.ticket); } });
+XD.addEventListener("click", e => { if (e.target === XD) XD.close(); });     // the backdrop
+XD.addEventListener("close", () => { RP.innerHTML = ""; $("#xbtn")?.focus({ preventScroll: true }); });   // focus back on the button
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-x]");
+  if (!b) return;
+  const k = b.dataset.x;
+  if (k === "open") { if (!b.disabled) openExport(); }
+  else if (k === "png") $("#xcard").toBlob(bl => xSave(bl, xName("png")));
+  else if (k === "print") { RP.innerHTML = reportHtml(XS.M, XS.ticket); window.print(); }
+  else if (k === "csv") xSave(new Blob([csvText(XS.M)], { type: "text/csv" }), xName("csv"));
+  else if (k === "json") xSave(new Blob([JSON.stringify(XS.M, null, 2)], { type: "application/json" }), xName("json"));
+  else if (k === "md") xSave(new Blob([$("#xmd").value], { type: "text/markdown" }), xName("md"));
+  else if (k === "copy") xCopy();
+  else if (k === "close") XD.close();
+});
 
 // ---------- events ----------
 // the button shows the choice at once; the data follows when it arrives
@@ -1969,9 +2603,10 @@ document.addEventListener("click", e => {
   const b = e.target.closest("[data-tedit],[data-sedit],[data-copy],[data-tog],[data-act],[data-src],[data-brange],[data-drange],[data-view],[data-mode],[data-tl],[data-vs],[data-fst],[data-fp],[data-frc],[data-st],[data-rc],[data-g],[data-sortk],[data-ids],[data-here],[data-open]");
   if (!b) { if (document.body.classList.contains("drawer") && !e.target.closest(".side")) document.body.classList.remove("drawer"); return; }
   const ds = b.dataset;
+  if (e.target.closest("a[href]") && (e.ctrlKey || e.metaKey || e.shiftKey)) return;    // a modified click on a name: the browser opens it its own way
   if (ds.tog != null) { S.open.has(ds.tog) ? S.open.delete(ds.tog) : S.open.add(ds.tog); store.set("treeOpen", JSON.stringify([...S.open])); renderSide(); return; }
   if (ds.act === "drawer") { $("#menuBtn").setAttribute("aria-expanded", document.body.classList.toggle("drawer")); return; }
-  if (ds.act === "theme") { const v = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = v; store.set("theme", v); themeBtn(); S.id ? (drawChart(), renderHops()) : renderDash(); return; }
+  if (ds.act === "theme") { const v = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = v; store.set("theme", v); CSSV = {}; themeBtn(); S.id ? (drawChart(), renderHops()) : renderDash(); return; }
   if (ds.act === "lang") { store.set("lang", LANG === "pt" ? "en" : "pt"); location.reload(); return; }
   if (ds.act === "retry") { refresh(); return; }
   if (ds.act === "tadd") { editTarget(null, S.tpage ? "" : S.f.g); return; }
@@ -1981,6 +2616,9 @@ document.addEventListener("click", e => {
   if (ds.tedit) { editTarget(ds.tedit); return; }
   if (ds.sedit) { SI.edit = ds.sedit; SI.saved = ""; renderSites(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
   if (ds.act === "scancel") { SI.edit = null; renderSites(); return; }
+  if (ds.act === "sadd") { SI.edit = null; SI.add = { name: "", pull: false, token: null }; renderSites(); $("#aform [name=name]")?.focus(); return; }
+  if (ds.act === "sacancel") { SI.add = null; renderSites(); return; }
+  if (ds.act === "smode") { SI.add.pull = ds.m === "pull"; renderSites(); $(`[data-act=smode][data-m=${ds.m}]`)?.focus(); return; }
   if (ds.act === "update") { askUpdate(); return; }
   if (ds.act === "uhow") { updDialog(); return; }
   if (ds.act === "uclose") { $("#udlg").close(); return; }
@@ -1989,7 +2627,7 @@ document.addEventListener("click", e => {
   if (ds.act === "clearq") { $("#q").value = ""; setFilters(f => { f.q = ""; }); return; }
   if (ds.act === "clearids") { setFilters(f => { f.ids.clear(); }); return; }
   if (ds.act === "clear") { $("#q").value = ""; setFilters(f => { f.st.clear(); f.p.clear(); f.ids.clear(); f.rc = false; f.q = ""; }); return; }
-  if (ds.act === "grouped") { S.grouped = !S.grouped; store.set("grouped", S.grouped ? "1" : "0"); renderDash(); return; }
+  if (ds.act === "grouped") { listTop(); S.grouped = !S.grouped; store.set("grouped", S.grouped ? "1" : "0"); renderDash(); return; }
   if (ds.act === "morecards") { S.cards += 60; renderDash(); return; }
   if (ds.act === "cmp") { S.showCmp = !S.showCmp; store.set("cmp", S.showCmp ? "1" : "0"); loadDetail(); return; }
   if (ds.act === "latest") { pickMoment(null); return; }
@@ -1998,11 +2636,11 @@ document.addEventListener("click", e => {
   if (ds.src) { S.src = ds.src; store.set("src", S.src); S.trace = null; S.traceFor = undefined; S.cmp = null; refresh(); return; }
   if (ds.brange) { S.range = +ds.brange; store.set("brange", S.range); pressOnly("brange", S.range); loadBoard(); return; }
   if (ds.drange) { S.drange = +ds.drange; store.set("range", S.drange); S.hover = null; $("#tip").hidden = true; pressOnly("drange", S.drange); loadDetail(); return; }
-  if (ds.view && ["heat", "table", "cards"].includes(ds.view)) { S.view = ds.view; store.set("view", S.view); renderDash(); return; }
+  if (ds.view && ["heat", "table", "cards"].includes(ds.view)) { listTop(); S.view = ds.view; store.set("view", S.view); renderDash(); return; }
   if (ds.mode) { S.mode = ds.mode; store.set("hmode", S.mode); renderDash(); return; }
   if (ds.tl) { S.tl = ds.tl; renderDash(); return; }
   if (ds.vs) { S.vs = ds.vs; loadTrace(); return; }
-  if (ds.sortk) { S.sort = ds.sortk; store.set("sort", S.sort); renderDash(); return; }
+  if (ds.sortk) { listTop(); S.sort = ds.sortk; store.set("sort", S.sort); renderDash(); return; }
   if (ds.fst) { setFilters(f => f.st.has(ds.fst) ? f.st.delete(ds.fst) : f.st.add(ds.fst)); return; }
   if (ds.fp) { setFilters(f => f.p.has(ds.fp) ? f.p.delete(ds.fp) : f.p.add(ds.fp)); return; }
   if (ds.frc != null) { setFilters(f => { f.rc = !f.rc; }); return; }
@@ -2011,21 +2649,23 @@ document.addEventListener("click", e => {
   if (ds.ids) { setFilters(f => { f.ids = new Set(ds.ids.split(",")); f.g = ""; f.st.clear(); }); return; }
   if (ds.g != null) { e.preventDefault(); if (ds.g) S.open.add(ds.g); setFilters(f => { f.g = ds.g; f.ids.clear(); }); document.body.classList.remove("drawer"); return; }
   if (ds.here) { pickMoment(+ds.at); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
-  if (ds.open) { openTarget(ds.open, ds.at ? +ds.at : null); return; }
+  if (ds.open) { e.preventDefault(); openTarget(ds.open, ds.at ? +ds.at : null); return; }
 });
 document.addEventListener("submit", e => {
   if (e.target.id === "tform") { e.preventDefault(); saveTarget("save"); }
   if (e.target.id === "sform") { e.preventDefault(); saveSite(); }
+  if (e.target.id === "aform") { e.preventDefault(); makeSiteTexts(); }
 });
 document.addEventListener("input", e => {
   if (e.target.id !== "tq") return;
   TG.q = e.target.value;
   renderTargetList();
 });
-document.addEventListener("change", e => { if (e.target.id === "sort") { S.sort = e.target.value; store.set("sort", S.sort); renderDash(); } });
+document.addEventListener("change", e => { if (e.target.id === "sort") { listTop(); S.sort = e.target.value; store.set("sort", S.sort); renderDash(); } });
 document.addEventListener("scroll", e => { if (e.target.id === "hmScroll") { S.hm = null; $("#tip").hidden = true; drawHeat(); } }, true);
 const view = $("#view");
-view.addEventListener("pointermove", e => {
+let lastPtr = "mouse", hmArmed = null;     // the kind of pointer last used; a heatmap cell a touch has shown once
+function hoverAt(e) {
   if (e.target.id === "hm") {
     const hit = heatHit(e);
     if (hit?.row !== S.hm?.row || hit?.cell !== S.hm?.cell) { S.hm = hit; drawHeat(); }
@@ -2036,8 +2676,17 @@ view.addEventListener("pointermove", e => {
     const x = e.clientX - e.target.getBoundingClientRect().left;
     setHover(x < S.geo.x0 - 4 || x > S.geo.x1 + 4 ? null : nearest(x), e);
   }
+}
+view.addEventListener("pointermove", hoverAt);
+view.addEventListener("pointerdown", e => {
+  lastPtr = e.pointerType;
+  if (e.pointerType !== "touch") return;
+  if (e.target.id === "hm" || e.target.id === "chart") return hoverAt(e);    // the readout is there at first touch
+  $("#tip").hidden = true;                                 // a touch elsewhere clears it
+  if (S.hm) { S.hm = null; drawHeat(); }
 });
 view.addEventListener("pointerout", e => {
+  if (e.pointerType === "touch") return;                  // the browser cancels a touch that starts a vertical scroll: the readout stays
   if (e.target.id === "hm") { S.hm = null; $("#tip").hidden = true; drawHeat(); }
   if (e.target.id === "chart") setHover(null);
 });
@@ -2047,6 +2696,9 @@ view.addEventListener("click", e => {
     if (!hit) return;
     const r = HROWS[hit.row];
     if (r.g != null) { S.shut.has(r.g) ? S.shut.delete(r.g) : S.shut.add(r.g); buildHeat(shownList()); sizeHeat(); drawHeat(); return; }
+    const key = `${hit.row}:${hit.cell}`;      // on touch the first tap shows the readout; the second opens the target
+    if (lastPtr === "touch" && hmArmed !== key) { hmArmed = key; return; }
+    hmArmed = null;
     $("#tip").hidden = true;
     openTarget(r.x.id, hit.cell != null ? S.b.start + (hit.cell + 1) * S.b.width - 1 : null);
   }
@@ -2068,12 +2720,26 @@ view.addEventListener("focusout", e => { if (e.target.id === "chart") setHover(n
 view.addEventListener("toggle", e => { if (e.target.id === "rawd" && e.target.open) renderRaw(); }, true);
 let qTimer = 0;
 $("#q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => setFilters(f => { f.q = e.target.value; }), 150); });
+// the chevron is not a control of its own: the arrow keys on a group open and close it, as in a tree
+$("#tree").addEventListener("keydown", e => {
+  const node = e.target.closest("button.node[data-g]"), g = node?.dataset.g, want = e.key === "ArrowRight" ? true : e.key === "ArrowLeft" ? false : null;
+  if (!node || want === null || !node.querySelector("[data-tog]") || S.open.has(g) === want) return;
+  want ? S.open.add(g) : S.open.delete(g);
+  store.set("treeOpen", JSON.stringify([...S.open]));
+  renderSide();
+  $(`#tree button.node[data-g="${CSS.escape(g)}"]`)?.focus();
+  e.preventDefault();
+});
 $("#tdlg").addEventListener("close", () => { TG.edit = null; });
 $("#tdlg").addEventListener("click", e => { if (e.target.id === "tdlg") closeEditor(); });   // the backdrop
 $("#udlg").addEventListener("click", e => { if (e.target.id === "udlg") $("#udlg").close(); });
 document.addEventListener("keydown", e => {
-  if ($("#tdlg").open) return;
+  if ($("dialog[open]")) return;       // any open dialog has the keys: its own Escape closes it
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+  // an inline form (a target on the targets page, a site or the Add-site panel) is left with Escape, whatever has focus
+  if (e.key === "Escape" && $("#tform") && S.tpage === "targets") { closeEditor(); return; }
+  if (e.key === "Escape" && (SI.edit || SI.add) && S.tpage === "sites") { SI.edit = SI.add = null; renderSites(); return; }
+  if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); $("#menuBtn").setAttribute("aria-expanded", "false"); $("#menuBtn").focus(); return; }
   if (e.key === "/" && !typing) { e.preventDefault(); $("#q").focus(); }
   else if (e.key === "Escape" && typing) $("#q").blur();
   else if (e.key === "Escape" && S.id) toOverview();
@@ -2097,12 +2763,14 @@ function themeBtn() {
   $("#themeBtn").title = dark ? t("themeLight") : t("themeDark");
 }
 $("#q").placeholder = t("search");
+$("#q").setAttribute("aria-label", t("searchAria"));
+$("#tree").setAttribute("aria-label", t("groups"));
 $("#banner span").textContent = t("offline");
 $("#banner button").textContent = t("retry");
 $("#lang").textContent = t("langBtn");
 $("#menuBtn").textContent = t("menu");
 $("#lang").title = t("langTitle");
-$("#out").textContent = t("signOut");
+$("#out button").textContent = t("signOut");
 themeBtn();
 route();
 refresh();

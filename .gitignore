@@ -2,3 +2,5 @@
 *.db-wal
 *.db-shm
 __pycache__/
+# made by docs/screenshots.py for the social card
+docs/social/chart.jpg

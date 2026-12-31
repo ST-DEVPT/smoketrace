@@ -1,32 +1,44 @@
 # smoketrace server: probes from this machine, keeps the history, sends alerts and serves the page on port 8099.
 #
+# Before the first start, create a file named .env next to this one, with at least a password for the page:
+#   PASSWORD=<random, e.g. from: head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'>
+# Optional, in .env too: TZ=Europe/Lisbon (the time zone for the logs; UTC if unset). In .env, put a value that
+# holds a '$' inside single quotes. Without PASSWORD, compose refuses to start: there is no default password.
+#
 #   mkdir smoketrace && cd smoketrace
 #   curl -O https://raw.githubusercontent.com/ST-DEVPT/smoketrace/main/docker-compose.yml
-#   (change PASSWORD below)
+#   (create .env, as above)
 #   docker compose up -d
 #
-# Then open http://<this-host>:8099, sign in, and add targets on the Targets page.
+# Then open http://127.0.0.1:8099 on this computer, sign in, and add targets on the Targets page.
 # Update: docker compose pull && docker compose up -d
 #
-# Every option is listed below. Lines starting with # are off; remove the # to use one.
+# BIND is 127.0.0.1 unless .env says otherwise: the page answers on this computer only. To open it to your network,
+# put BIND=0.0.0.0 in .env. Viewers on other machines and push agents need that, and then the password keeps it closed.
+#
+# The common options are listed below; README.md has the rest. Lines starting with # are off; remove the # to use one.
 
 services:
   smoketrace:
-    image: ghcr.io/st-devpt/smoketrace:latest      # or pin a version: ghcr.io/st-devpt/smoketrace:0.14
+    image: ghcr.io/st-devpt/smoketrace:latest      # or pin a version: ghcr.io/st-devpt/smoketrace:0.18
     container_name: smoketrace
     restart: unless-stopped
     network_mode: host            # traceroutes start at your real gateway, not at Docker's bridge
+    pids_limit: 2048              # threads count too: about 110 at the defaults, about 300 at TRACE_PARALLEL=64
+    # mem_limit: 1g               # measured with 500 targets at 4 sites: about 100 MB while boards are built. mtr's
+    #                             # own memory is not measured: use 2g at TRACE_PARALLEL=64. Off by default.
     volumes:
       - ./data:/data              # the database and your targets: back up this folder
       # Coming from SmokePing? Mount its config folder (read-only) and set SMOKEPING_CONFIG below.
       # SmokePing in a container (linuxserver/smokeping): its config folder, e.g. /DATA/smokeping/config
       # - /etc/smokeping:/etc/smokeping:ro
     environment:
-      TZ: Europe/Lisbon           # the time zone for the logs
+      TZ: ${TZ:-UTC}              # the time zone for the logs (set it in .env, e.g. TZ=Europe/Lisbon)
 
       # --- the basics ---------------------------------------------------------------------------------------
+      PASSWORD: ${PASSWORD:?put PASSWORD in a file named .env next to this one}   # the sign-in for the page and its API
+      BIND: ${BIND:-127.0.0.1}    # this computer only; BIND=0.0.0.0 in .env opens it to the network (see the top of this file)
       NAME: home                  # what the page calls this server's own probe (letters, digits, _ and -)
-      PASSWORD: change-me         # the sign-in for the page and its API; needed to edit targets on the page
       # PUBLIC_URL: https://smoketrace.example.com   # this page's address, so alerts link to it
       # PORT: 8099                # the port the page listens on
 
@@ -47,12 +59,15 @@ services:
       # The site then runs docker-compose.agent.yml with that same token in TOKEN.
       # name=token@http://site:8100 when the server must fetch from the site instead (the site cannot reach here).
       # AGENTS: porto=paste-a-long-random-token,office=paste-another-one@http://office.lan:8100
+      # TRUSTED_PROXIES: 127.0.0.1/32,::1/128  # reverse proxies (networks, comma-separated) whose X-Forwarded-For
+      #                                        # and X-Forwarded-Proto headers the server believes
 
       # --- alerts (any or all) ----------------------------------------------------------------------------------
       # DISCORD_WEBHOOK: https://discord.com/api/webhooks/...
       # NTFY_URL: https://ntfy.sh/your-topic
       # WEBHOOK_URL: https://example.com/hook      # a JSON POST for every alert
       # ALERT_ROUTES: "0"         # alerts for status changes only, not route changes
+      # ALERT_COOLDOWN: 15m       # the least time between two alerts about the same target (default 15m)
       # LOSS_WARN: "10"           # % lost in a round for a warning (2 of 20 pings)
       # LOSS_CRIT: "20"           # % lost in a round for critical (4 of 20 pings)
 
@@ -71,7 +86,7 @@ services:
       # TRACE_STEP: 15m           # a traceroute of each target every 15 minutes (default: every round)
       # TRACE_PARALLEL: "16"      # traceroutes at once (1-64): fewer use less CPU, more trace each target more often
       # ASN: "0"                  # no AS numbers and operator names on hops, no public address for the Sites page
-      # RDNS: "0"                 # no reverse DNS names under the hops' addresses
+      # RDNS: "0"                 # no reverse DNS names under the hops' addresses (on by default; ASN=0 also stops it)
     logging:
       options: {max-size: 10m, max-file: "3"}
     read_only: true

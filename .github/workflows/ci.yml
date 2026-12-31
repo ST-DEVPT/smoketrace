@@ -76,7 +76,7 @@ jobs:
           assert (tr["cur"]["label"], tr["prev"]["label"]) == ("A", "B")
           assert {r["state"] for r in tr["rows"]} >= {"same", "changed"}, tr["rows"]
           b = get("/api/board?range=86400")
-          assert any(len(c["targets"]) == 9 and c["hop"]["ip"] == "100.70.42.1" for c in b["clusters"]), b["clusters"]
+          assert any(len(c["targets"]) == 9 and c["hop"]["ip"] == "203.0.113.70" for c in b["clusters"]), b["clusters"]
           print("demo ok")
           EOF
       - name: The page's script parses
@@ -109,17 +109,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq fping mtr-tiny rrdtool
-      - name: One real round against the runner itself (ICMP, TCP, DNS)
+      - name: One real round against the runner itself (ICMP, TCP, DNS, and IPv6 loopback for ICMP and TCP)
         run: |
+          ip -6 addr show dev lo | grep -q ::1 || { echo "this runner has no IPv6 loopback"; exit 1; }
           python3 -m http.server 8081 --bind 127.0.0.1 > /dev/null 2>&1 &
+          python3 -m http.server 8082 --bind ::1 > /dev/null 2>&1 &
           sleep 1
           sudo python3 - <<'EOF'
           import json, os, tempfile, time
           import smoketrace as st
           db = os.path.join(tempfile.mkdtemp(), "t.db")
           st.init_db(db, "ci")
+          # DNS stays IPv4: the runner's only resolver listens on 127.0.0.53
           targets = [st.make_target("lo", "LAN", "lo", "127.0.0.1"),
+                     st.make_target("lo6", "LAN", "lo6", "::1"),
                      st.make_target("web", "LAN", "web", "127.0.0.1", probe="tcp", port=8081),
+                     st.make_target("web6", "LAN", "web6", "::1", probe="tcp", port=8082),
                      st.make_target("dns", "LAN", "dns", "127.0.0.53", probe="dns", lookup="github.com")]
           ts = int(time.time()) // st.STEP * st.STEP
           st.store(db, *st.round_rows("ci", ts, *st.probe_round(targets, ts, st.real_ping, st.mtr)), ts)
@@ -159,13 +164,32 @@ jobs:
     # the image as shipped, configured from a SmokePing config: a server and a remote agent (a SmokePing slave with
     # its secret), each with only NET_RAW, a read-only root and no-new-privileges, probing loopback for real;
     # the agent takes its targets and its pings from the server and its rounds must reach it
-    needs: [test, mariadb, demo, ui, probes]
+    needs: [test, mariadb, demo, ui, probes, compose]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - run: docker build -t smoketrace:test .
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+      # built without a cache, like the published image: a cached apk layer would be scanned with old packages
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+        with:
+          context: .
+          load: true
+          tags: smoketrace:test
+      # a known vulnerability with a fix fails the job; one without a fix does not. A new CVE can make an
+      # unrelated push red: set exit-code to "0" if that is unwanted
+      - name: Known vulnerabilities with a fix (HIGH and CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: smoketrace:test
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # the image's Python must have scrypt, which the sign-in hashing needs; this fails early if a build lacks it
+      - name: The image's Python has hashlib.scrypt
+        run: docker run --rm --entrypoint python smoketrace:test -c "import hashlib; hashlib.scrypt(b'x', salt=b'y', n=2, r=1, p=1); print('scrypt ok')"
       - name: Start a server and an agent
         run: |
+          # no PASSWORD on these lines: the checks below read the API without signing in (sign-in is in the unit tests)
           # root-owned like the one compose creates: root in the container has no CAP_DAC_OVERRIDE
           sudo mkdir -p data/smokeping
           sudo tee data/smokeping/config <<'EOF'
@@ -225,14 +249,105 @@ jobs:
             --security-opt no-new-privileges:true -e LISTEN=127.0.0.1:8100 -e TOKEN=pull-secret-0123456789 smoketrace:test
           for i in $(seq 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' puller)" = healthy ] && exit 0; sleep 2; done
           docker inspect -f '{{json .State.Health}}' puller; docker logs puller; exit 1
+      - name: SIGTERM stops the server and the agent within 10 s, with exit code 0
+        run: |
+          for c in server agent; do
+            start=$(date +%s)
+            docker stop -t 10 "$c" > /dev/null
+            took=$(( $(date +%s) - start ))
+            code=$(docker inspect -f '{{.State.ExitCode}}' "$c")
+            echo "$c: stopped in ${took} s, exit code ${code}"
+            test "$took" -le 10 && test "$code" = 0 || { docker logs "$c"; exit 1; }
+          done
       - if: always()
         run: docker logs server; docker logs agent
 
+  compose:
+    # every compose file parses with dummy values, and the server file refuses to start without its PASSWORD
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: The compose files parse, and the server refuses to start without PASSWORD
+        run: |
+          export PASSWORD=dummy-password DB_PASSWORD=dummy-db-password TOKEN=dummy-token
+          for f in docker-compose.yml docker-compose.mariadb.yml docker-compose.agent.yml docker-compose.bridge.yml; do
+            docker compose -f "$f" config -q
+          done
+          docker compose -f docker-compose.yml config | grep -Eq 'BIND: "?127\.0\.0\.1'
+          BIND=0.0.0.0 docker compose -f docker-compose.yml config | grep -Eq 'BIND: "?0\.0\.0\.0'
+          if env -u PASSWORD docker compose -f docker-compose.yml config -q 2>/dev/null; then
+            echo "docker-compose.yml starts without PASSWORD"; exit 1
+          fi
+
+  install:
+    # install.sh on a clean machine: a server with a generated PASSWORD, a second run that keeps the settings,
+    # an agent refused on the server, an uninstall that keeps the data, then an agent; the unit file verifies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: install.sh is shellcheck-clean and parses as POSIX sh
+        run: |
+          shellcheck -s sh install.sh
+          sh -n install.sh
+          bash --posix -n install.sh
+      - name: A clean server install makes a PASSWORD, answers /livez, and refuses a wrong password
+        run: |
+          sudo env SMOKETRACE_SRC="$PWD" sh install.sh
+          test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
+          PW=$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)
+          test "$(printf %s "$PW" | wc -c)" = 48
+          systemctl is-active --quiet smoketrace
+          curl -sf http://127.0.0.1:8099/livez
+          test "$(curl -s -o /dev/null -w '%{http_code}' --data 'password=not-the-password' http://127.0.0.1:8099/login)" != 303
+          test "$(curl -s -o /dev/null -w '%{http_code}' --data "password=$PW" http://127.0.0.1:8099/login)" = 303
+      - name: Settings written by hand survive a second run, and the PASSWORD stays
+        run: |
+          echo "AGENTS='porto=ci-porto-token-0123456789'" | sudo tee -a /etc/smoketrace.env > /dev/null
+          PW=$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)
+          sudo env SMOKETRACE_SRC="$PWD" sh install.sh
+          sudo grep -qx "AGENTS='porto=ci-porto-token-0123456789'" /etc/smoketrace.env
+          test "$(sudo grep -c '^PASSWORD=' /etc/smoketrace.env)" = 1
+          test "$(sudo sed -n "s/^PASSWORD='\(.*\)'\$/\1/p" /etc/smoketrace.env)" = "$PW"
+          test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
+          systemctl is-active --quiet smoketrace
+          curl -sf http://127.0.0.1:8099/livez
+      - name: An agent is refused on a server, and the program and the settings are left as they were
+        run: |
+          before=$(sudo sha256sum /opt/smoketrace/smoketrace.py /etc/smoketrace.env | sha256sum)
+          if sudo env TOKEN=ci-agent-token-0123456789 sh install.sh --agent --server http://127.0.0.1:8099; then
+            echo "an agent was installed on a server"; exit 1
+          fi
+          after=$(sudo sha256sum /opt/smoketrace/smoketrace.py /etc/smoketrace.env | sha256sum)
+          test "$before" = "$after"
+      - name: The uninstall keeps the data and the settings
+        run: |
+          sudo sh install.sh --uninstall
+          test ! -e /opt/smoketrace
+          test ! -e /etc/systemd/system/smoketrace.service
+          sudo test -d /var/lib/smoketrace
+          sudo test -f /etc/smoketrace.env
+      - name: An agent installs on a machine of its own, a unit file that differs is kept as .bak, and a run without TOKEN keeps the settings
+        run: |
+          sudo rm -f /etc/smoketrace.env
+          echo "# an older unit" | sudo tee /etc/systemd/system/smoketrace.service > /dev/null
+          sudo env SMOKETRACE_SRC="$PWD" TOKEN=ci-agent-token-0123456789 sh install.sh --agent --server http://127.0.0.1:8099 --name ci
+          sudo test -f /etc/systemd/system/smoketrace.service.bak
+          test "$(sudo stat -c %a /etc/smoketrace.env)" = 600
+          sudo grep -qx "SERVER='http://127.0.0.1:8099'" /etc/smoketrace.env
+          sudo env SMOKETRACE_SRC="$PWD" sh install.sh --agent
+          sudo grep -qx "SERVER='http://127.0.0.1:8099'" /etc/smoketrace.env
+          sudo grep -qx "TOKEN='ci-agent-token-0123456789'" /etc/smoketrace.env
+          systemctl is-active --quiet smoketrace
+          systemd-analyze verify /etc/systemd/system/smoketrace.service
+          sudo systemctl disable --now smoketrace
+
   image:
-    needs: [container]
+    needs: [container, install]
     # images are only published from main (latest) and version tags
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
+    env:
+      DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}   # empty on forks and until the secrets are set: the mirror is skipped
     permissions:
       contents: read
       packages: write
@@ -265,6 +380,20 @@ jobs:
           # a software bill of materials and build provenance travel with the image
           sbom: true
           provenance: mode=max
+      # copies what was just pushed to GHCR, so nothing is built twice; Docker Hub being down must not stop a release
+      - if: env.DH_USER != ''
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Copy the image to Docker Hub
+        if: env.DH_USER != ''
+        continue-on-error: true
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          for t in $TAGS; do docker buildx imagetools create -t "docker.io/$DH_USER/smoketrace:${t##*:}" "$t"; done
 
   release:
     needs: [image]

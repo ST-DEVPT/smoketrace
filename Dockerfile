@@ -4,14 +4,15 @@ FROM python:3.15-alpine@sha256:a0f2e268f2ce8f3709611a90054ec6a8ae31f6251f5896b86
 # fping and mtr are the probes; tzdata lets TZ set the time in the logs.
 # PyMySQL (pure Python, no compiler) is the one package: it talks to MariaDB when DB=mariadb://...; SQLite needs none.
 # It is pinned by hash in requirements.txt. Then pip and setuptools go, with what they bundle: nothing else is
-# installed after this.
+# installed after this. apk upgrade brings the security fixes Alpine published after the base image was made.
 COPY requirements.txt /tmp/
 # (a RUN of its own: a failed install, a hash that does not match, fails the build)
 RUN python -m pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt
 RUN python -m pip uninstall -y pip setuptools wheel; \
     rm -f /tmp/requirements.txt; \
     rm -rf /usr/local/lib/python3*/ensurepip /root/.cache; \
-    apk add --no-cache fping mtr tini tzdata \
+    apk upgrade --no-cache \
+ && apk add --no-cache fping mtr tini tzdata \
  && mkdir /data
 
 WORKDIR /app
